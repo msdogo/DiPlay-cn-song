@@ -279,7 +279,7 @@ class WheelSiriWindowTest {
         // saying "allowed, starting…" because only navigation rebuilt the card (#606).
         settings.setTheme(android.R.style.Theme_Material_NoActionBar)
         WheelZoomSettings.setSiriKey(settings, true)
-        val ours = android.content.ComponentName(settings, WheelKeyService::class.java).flattenToString()
+        val ours = android.content.ComponentName(settings, UsbAutoConfirmService::class.java).flattenToString()
         android.provider.Settings.Secure.putString(settings.contentResolver,
             android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, "car.package/.Accessibility:$ours")
         val controls = wheelControls()
@@ -295,8 +295,12 @@ class WheelSiriWindowTest {
             settings.javaClass.getDeclaredMethod("refreshStatus").apply { isAccessible = true }.invoke(settings)
             assertEquals(0, labels().count { it == settings.getString(R.string.wheel_keys_service_starting) })
             assertEquals(1, labels().count { it == settings.getString(R.string.wheel_keys_service_on) })
-            // The buttons only make sense while nothing is bound.
-            assertTrue(actions().all { it.visibility == View.GONE })
+            // The ADB repair is only for an unbound service. The settings button stays, so the
+            // driver can open the accessibility screen whenever they want to check DiPlay-Song.
+            val adb = settings.getString(R.string.wheel_keys_enable_adb)
+            val open = settings.getString(R.string.wheel_keys_open_settings)
+            assertEquals(View.GONE, actions().single { (it as android.widget.Button).text.toString() == adb }.visibility)
+            assertEquals(View.VISIBLE, actions().single { (it as android.widget.Button).text.toString() == open }.visibility)
         } finally {
             service.onDestroy()
         }

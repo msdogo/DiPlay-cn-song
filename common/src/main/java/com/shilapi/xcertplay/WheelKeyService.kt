@@ -12,6 +12,7 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import java.util.concurrent.atomic.AtomicBoolean
 import com.shilapi.xcertplay.adb.AdbKeys
@@ -40,7 +41,7 @@ import com.shilapi.xcertplay.hud.BydOutputSettings
  * Every other key passes on unchanged. On
  * the Tang the console's volume sends the same codes as the wheel's, so it zooms and moves too.
  */
-class WheelKeyService : AccessibilityService() {
+open class WheelKeyService : AccessibilityService() {
     private val keys = WheelZoomKeys()
     private val navigationKeys = NavigationWheelKeyPolicy()
     private val joystick = WheelJoystick()
@@ -116,6 +117,8 @@ class WheelKeyService : AccessibilityService() {
         WheelKeyLog.bound()
         WheelKeyJournal.append(this, "service connected")
         note("wheel key service connected")
+        DiYouAirCard.ensureLoaded(this)
+        refreshAirCard()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -148,12 +151,78 @@ class WheelKeyService : AccessibilityService() {
         clearDoubleSiri()
         WheelSiriHold.cancelAll(handler)
         handler.removeCallbacksAndMessages(null)
+        if (running == null) DiYouAirCard.reset()
         super.onDestroy()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    open override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (event.packageName?.toString() !in DiYouAirCard.PACKAGES) return
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> Unit
+            else -> return
+        }
+        if (!DiYouAirCard.enabled) return
+        refreshAirCard()
+    }
 
-    override fun onInterrupt() { settingsChanged() }
+    /**
+     * DiYou's air card is an extra window on the desktop, not a new foreground app. An empty window
+     * list means the service cannot see it, so the card is not reported as gone.
+     */
+    private fun refreshAirCard() {
+        if (!DiYouAirCard.enabled) {
+            if (DiYouAirCard.cardVisible) DiYouAirCard.update(visible = false, canRead = DiYouAirCard.readable)
+            return
+        }
+        val listed = runCatching { windows }.getOrNull()
+        if (listed.isNullOrEmpty()) {
+            DiYouAirCard.update(visible = false, canRead = false)
+            return
+        }
+        var visible = false
+        for (window in listed) {
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                if (DiYouAirCard.showsCard(root.packageName?.toString(), airCardTexts(root))) {
+                    visible = true
+                    break
+                }
+            } finally {
+                @Suppress("DEPRECATION")
+                root.recycle()
+            }
+        }
+        val was = DiYouAirCard.cardVisible
+        DiYouAirCard.update(visible, canRead = true)
+        if (was != visible) note("DiYou air card visible=$visible")
+    }
+
+    private fun airCardTexts(node: AccessibilityNodeInfo): List<String> {
+        val out = ArrayList<String>(8)
+        fun walk(current: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 20 || out.size > 80) return
+            current.text?.toString()?.let(out::add)
+            current.contentDescription?.toString()?.let(out::add)
+            if (DiYouAirCard.showsCard(current.packageName?.toString() ?: node.packageName?.toString(), out)) return
+            for (i in 0 until current.childCount) {
+                val child = current.getChild(i) ?: continue
+                try {
+                    walk(child, depth + 1)
+                } finally {
+                    @Suppress("DEPRECATION")
+                    child.recycle()
+                }
+            }
+        }
+        walk(node, 0)
+        return out
+    }
+
+    open override fun onInterrupt() { settingsChanged() }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         lastObservedDoubleSiriEvent = null
@@ -182,6 +251,14 @@ class WheelKeyService : AccessibilityService() {
     private fun handleKey(event: KeyEvent): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
         val down = event.action == KeyEvent.ACTION_DOWN
+        DiYouAirCard.ensureLoaded(this)
+        // The air card is adjusting temperature and fan with these keys. Leave the whole press.
+        if (DiYouAirCard.yieldsKey(event.keyCode)) {
+            if (down && event.repeatCount == 0) {
+                note("Wheel key " + event.keyCode + " left with DiYou: the air card is open")
+            }
+            return false
+        }
         val physicalKey = PhysicalWheelKey(event.deviceId, event.keyCode, event.scanCode)
         if (keys.hasConsumedPress(physicalKey)) {
             refreshEligibility()
@@ -307,10 +384,11 @@ class WheelKeyService : AccessibilityService() {
                     event.keyCode,
                     sessionActive = activeSession != null,
                     inCall = calling,
-                )
+                ) ?: rollerClick(event.keyCode, activeSession != null, calling)
                 if (carPlayPress != null) {
-                    // A Siri long press just happened: next/previous stay out of the way for ten seconds.
-                    if (ExtraWheelKey.isTrackChange(carPlayPress) && ExtraWheelKey.quietAfterSiri()) {
+                    // No window list: next/previous stay out of the way for ten seconds after a voice hold.
+                    if (!DiYouAirCard.readable && ExtraWheelKey.isTrackChange(carPlayPress) &&
+                        ExtraWheelKey.quietAfterSiri()) {
                         if (down && event.repeatCount == 0) {
                             note("CarPlay media key " + event.keyCode + " ignored: a Siri long press just happened")
                         }
@@ -412,6 +490,16 @@ class WheelKeyService : AccessibilityService() {
         return WheelZoomKeys.Action.CONSUME
     }
 
+    /**
+     * The roller's click (BYD media key 289). The car uses the roll itself for volume and swallows
+     * the click before any window sees it, so only this service can make it play or pause. While the
+     * joystick is on, that same key turns the joystick instead.
+     */
+    private fun rollerClick(keyCode: Int, sessionActive: Boolean, calling: Boolean): Int? {
+        if (keyCode != 289 || !sessionActive || calling || WheelZoomSettings.joystick(this)) return null
+        return CarPlayMediaButton.PLAY_PAUSE
+    }
+
     // The joystick's part of a first press; null leaves the key to the zoom, or to the car.
     private fun joystickPress(role: WheelZoomSettings.Role?, calling: Boolean): WheelZoomKeys.Action? {
         if (!WheelZoomSettings.joystick(this)) return null
@@ -491,6 +579,8 @@ class WheelKeyService : AccessibilityService() {
         clearDoubleSiri()
         refreshEligibility()
         armJoystickTimers() // the auto-off setting may have changed
+        DiYouAirCard.ensureLoaded(this)
+        refreshAirCard()
     }
 
     private fun clearDoubleSiri() {
@@ -632,7 +722,11 @@ class WheelKeyService : AccessibilityService() {
             if (!shouldContinue()) return stop("cancelled")
             val current = checkedShell("settings get secure enabled_accessibility_services", shell)
                 ?: return stop("the service list could not be read")
-            val lists = allowedServices(current, component(context).flattenToString())
+            val lists = allowedServices(
+                current,
+                component(context).flattenToString(),
+                ComponentName(context, WheelKeyService::class.java).flattenToString(),
+            )
                 ?: return stop("the service list holds a value DiPlay will not write")
             trail += "listed=${lists.first != null} boundAtStart=${connected()}"
             WheelKeyJournal.append(context, "repair started listed=${lists.first != null} " +
@@ -649,6 +743,35 @@ class WheelKeyService : AccessibilityService() {
                 checkedShell("settings put secure enabled_accessibility_services '$services'", shell) != null
             fun writeEnabled(): Boolean =
                 checkedShell("settings put secure accessibility_enabled 1", shell) != null
+
+            // A listed service that is still binding must stay in the list. Pulling it out every few
+            // seconds, which the old repair did whenever it was not bound yet, cancels that bind and
+            // the head unit leaves it under "Binding services" for good. A service dumpsys names under
+            // "Crashed services" is taken out, because that mark is what blocks the next bind. So is a
+            // service that is still under "Binding services" on a later repair: DiLink often prints no
+            // "Crashed services" section, the first sighting can be a bind in progress, and the next
+            // one means onServiceConnected never arrived. Leaving that service listed keeps the roller
+            // click from ever reaching CarPlay.
+            val ours = component(context).flattenToString()
+            val dump = if (shouldContinue() && !connected() && lists.first != null)
+                shell("dumpsys accessibility") else null
+            val crashed = crashedMark(dump, ours)
+            val binding = bindingMark(dump, ours)
+            if (dump != null) recordCrashList(context, dump)
+            trail += "crashedBefore=${crashed ?: "unreadable"}"
+            trail += "bindingBefore=${binding ?: "unreadable"}"
+            val stuckBinding = noteStuckBinding(context, binding == true && !connected())
+            if (stuckBinding) trail += "stuckBinding"
+            if (lists.first != null && !connected() && crashed != true && !stuckBinding) {
+                trail += "leftListed"
+                if (!shouldContinue() || !writeEnabled()) return stop("accessibility could not be turned on")
+                trail += "written bound=${connected()}"
+                val trailText = trail.joinToString(" ")
+                recordRepair(context, trailText)
+                WheelKeyJournal.append(context, "repair $trailText")
+                note("wheel key service repair $trailText")
+                return true
+            }
 
             lists.first?.let {
                 if (!shouldContinue()) return stop("cancelled")
@@ -667,10 +790,10 @@ class WheelKeyService : AccessibilityService() {
             // A car that keeps the service under "Crashed services" never binds it, however often the list
             // names it: only a list without the service clears the mark (#606). Ask the car whether it kept
             // the mark, and when it did take the service out again for longer.
-            val dump = if (shouldContinue() && !connected() && lists.first != null)
+            val afterDump = if (shouldContinue() && !connected() && lists.first != null)
                 shell("dumpsys accessibility") else null
-            val markNow = crashedMark(dump, component(context).flattenToString())
-            recordCrashList(context, dump)
+            val markNow = crashedMark(afterDump, component(context).flattenToString())
+            recordCrashList(context, afterDump)
             trail += "crashedAfterReset=${markNow ?: "unreadable"}"
             if (markNow == true) {
                 trail += "stillCrashedAfterFirstReset"
@@ -707,6 +830,12 @@ class WheelKeyService : AccessibilityService() {
 
 
         private const val REPAIR_PREFS = "wheel_key_repair"
+        private const val BINDING_SEEN = "bindingSeen"
+        private val ACCESSIBILITY_HEADERS = arrayOf(
+            "Enabled services:",
+            "Binding services:",
+            "Crashed services:",
+        )
 
         /** The last repair, for the diagnostic report: which steps ran and where one stopped. */
         private fun recordRepair(context: Context, trail: String) {
@@ -733,8 +862,8 @@ class WheelKeyService : AccessibilityService() {
 
         /** The lines under [header], or null when the car prints no such section. */
         private fun section(dump: String?, header: String): String? {
-            val start = dump?.indexOf(header)?.takeIf { it >= 0 } ?: return null
-            return dump.substring(start + header.length).lineSequence()
+            val raw = accessibilitySection(dump, header) ?: return null
+            return raw.lineSequence()
                 .dropWhile { it.isBlank() }
                 .takeWhile { it.isNotBlank() && !it.trimEnd().endsWith(":") }
                 .map { it.trim() }
@@ -794,6 +923,50 @@ class WheelKeyService : AccessibilityService() {
         }
 
         /**
+         * Whether dumpsys still names [component] under "Binding services". DiLink prints that label on
+         * the same line as the enabled list and often has no "Crashed services" section at all.
+         * Null when the dump failed or has no such label.
+         */
+        internal fun bindingMark(dump: String?, component: String): Boolean? {
+            val section = accessibilitySection(dump, "Binding services:") ?: return null
+            return section.contains(component)
+        }
+
+        /** Text after [header], stopping at the next accessibility header even when it shares a line. */
+        internal fun accessibilitySection(dump: String?, header: String): String? {
+            val start = dump?.indexOf(header)?.takeIf { it >= 0 } ?: return null
+            val rest = dump.substring(start + header.length)
+            var cut = rest.length
+            for (other in ACCESSIBILITY_HEADERS) {
+                val at = rest.indexOf(other)
+                if (at in 0 until cut) cut = at
+            }
+            val bounded = rest.substring(0, cut)
+            val lineBreak = bounded.indexOf('\n')
+            if (lineBreak < 0) return bounded
+            val kept = StringBuilder(bounded.substring(0, lineBreak))
+            bounded.substring(lineBreak + 1).lineSequence().forEach { line ->
+                if (line.trimEnd().endsWith(":")) return kept.toString()
+                kept.append('\n').append(line)
+            }
+            return kept.toString()
+        }
+
+        /**
+         * The first time a repair sees our service under "Binding services" without a connection, the
+         * bind may still be finishing, so the list is left alone. A later repair that still sees it
+         * there takes the service out: the framework will not deliver [onServiceConnected] until then.
+         * The mark is cleared when the reset runs, so the retries do not pull the service out on every
+         * pass.
+         */
+        private fun noteStuckBinding(context: Context, seenUnbound: Boolean): Boolean {
+            val prefs = context.getSharedPreferences(REPAIR_PREFS, Context.MODE_PRIVATE)
+            val again = seenUnbound && prefs.getBoolean(BINDING_SEEN, false)
+            prefs.edit().putBoolean(BINDING_SEEN, seenUnbound && !again).commit()
+            return again
+        }
+
+        /**
          * A service the head unit lists but never bound needs the same repair as one a setting asks for.
          * BYD force-stops DiPlay, Android marks the service crashed and keeps its name in the list, so the
          * settings still read "allowed" while nothing binds (#606). Keyed on [wanted] alone, a driver who
@@ -810,7 +983,7 @@ class WheelKeyService : AccessibilityService() {
          */
         internal fun wanted(context: Context): Boolean = WheelZoomSettings.anyEnabled(context) ||
             BydOutputSettings.carPlayCallControls(context) || NavigationWheelSettings.restoreAllowed(context) ||
-            BydOutputSettings.phoneAudioRouteApps(context)
+            BydOutputSettings.phoneAudioRouteApps(context) || DiYouAirCard.enabled(context)
 
         /**
          * Android takes the service off the allowed list when the app is force-stopped (BYD's system does
@@ -900,18 +1073,20 @@ class WheelKeyService : AccessibilityService() {
          * The allowed-services setting without and with [ours]: the first is null when [ours] is not listed,
          * the second keeps every other service in its place.
          */
-        internal fun allowedServices(current: String?, ours: String): Pair<String?, String>? {
+        internal fun allowedServices(current: String?, ours: String, retired: String? = null): Pair<String?, String>? {
             val value = current?.trim() ?: return null
             val component = Regex("[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+")
             if (!component.matches(ours)) return null
+            if (retired != null && !component.matches(retired)) return null
             val listed = value.takeUnless { it.isEmpty() || it == "null" }?.split(':').orEmpty()
             if (listed.any { !component.matches(it) }) return null
-            val others = listed.filter { it != ours }
+            // The wheel keys used to be their own service. A merged install drops that entry.
+            val others = listed.filter { it != ours && it != retired }
             val without = if (ours in listed) others.joinToString(":") else null
             return without to (others + ours).joinToString(":")
         }
 
-        private fun component(context: Context) = ComponentName(context, WheelKeyService::class.java)
+        private fun component(context: Context) = ComponentName(context, UsbAutoConfirmService::class.java)
     }
 
     private fun onMain(action: WheelKeyService.() -> Unit) {

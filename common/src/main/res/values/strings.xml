@@ -135,8 +135,9 @@
     <string name="automatic_cluster_map_setup">Automatic cluster map setup</string>
     <string name="automatic_connection">Automatic connection</string>
     <string name="usb_auto_confirm_title">Auto-confirm USB permission</string>
+    <string name="accessibility_service_label" translatable="false">DiPlay-Song</string>
     <string name="usb_auto_confirm_subtitle">Automatically accept the Android USB permission prompt when an iPhone is connected via cable (requires Accessibility Service)</string>
-    <string name="usb_auto_confirm_desc">Automatically checks Always allow and confirms the Android USB accessory prompt for CarPlay</string>
+    <string name="usb_auto_confirm_desc">Confirms the Android USB prompt for CarPlay, and handles steering-wheel keys: navigation volume, dashboard zoom, the CarPlay joystick, call controls, and the optional DiYou air card.</string>
     <string name="automatic_map_enabled_open_the_cluster_map_card_or_select">Automatic map enabled. Open the cluster map card or select Map theme.</string>
     <string name="automatic_map_setup_adb">Automatic map setup · ADB</string>
     <string name="availability_depends_on_your_head_unit_s_startup_settings">Availability depends on your head unit’s startup settings.</string>
@@ -144,6 +145,7 @@
     <string name="back_to_diplay">Back to DiPlay</string>
     <string name="band">Band</string>
     <string name="bluetooth_settings">Bluetooth settings</string>
+    <string name="accessibility_settings">Accessibility settings</string>
     <string name="byd_navigation">BYD navigation</string>
     <string name="cancel">Cancel</string>
     <string name="car_home">Car home</string>
@@ -519,6 +521,8 @@
     <string name="turn_card_overlay_large">Large</string>
     <string name="reset_turn_card_overlay">Reset custom turn card position</string>
     <string name="turn_card_overlay_note">DiPlay draws this card on the map. Move it in 2 % steps. The iOS glass card cannot be moved on its own. Changes apply without reconnecting. The custom card stays on for straight-ahead as well as turns.</string>
+    <string name="turn_card_show_lanes">Lane card</string>
+    <string name="turn_card_show_lanes_description">Near a multi-lane junction, shows one arrow per lane under the custom turn card. The recommended lane is white. Hidden when the phone sends no lanes. Applies immediately.</string>
     <string name="turn_card_show_arrival">Arrival strip</string>
     <string name="turn_card_show_arrival_description">Show arrival time, duration and remaining distance under the custom turn card. Applies at once.</string>
     <string name="turn_card_now">Now</string>
@@ -701,6 +705,7 @@
     <string name="wheel_keys_enable_adb">Turn on the wheel key service · ADB</string>
     <string name="wheel_keys_adb_failed">ADB is not available: %1$s</string>
     <string name="wheel_keys_open_settings">Open accessibility settings</string>
+    <string name="wheel_keys_open_settings_note">Opens the system accessibility screen so you can check DiPlay-Song. Turn it off and on once if it stays on \"starting\". The roller click plays and pauses CarPlay once the service is running; rolling still changes the car\'s volume.</string>
     <string name="wheel_keys_no_settings">This head unit has no accessibility settings screen. Use the ADB button.</string>
     <string name="wheel_zoom_behaviour">Mode key</string>
     <string name="wheel_zoom_behaviour_toggle">switches until pressed again</string>
@@ -747,7 +752,11 @@
     <string name="wheel_siri_hold_duration">Hold time for Siri</string>
     <string name="wheel_key_role_back">back</string>
     <string name="wheel_key_service_label">DiPlay wheel keys</string>
-    <string name="wheel_key_service_description">Optional wheel key filtering for navigation volume during spoken guidance, dashboard map zoom, CarPlay joystick and call controls. No screen content is read.</string>
+    <string name="wheel_key_service_description">Optional wheel key filtering for navigation volume during spoken guidance, dashboard map zoom, CarPlay joystick and call controls. With the DiYou air-card option on, the text of that card is read so track keys and the roller can stay with the desktop.</string>
+    <string name="diyou_air_card">Leave wheel keys to the DiYou air card</string>
+    <string name="diyou_air_card_description">While DiYou\'s temperature and fan card is open after a long press of the voice key, previous, next and the roller stay with DiYou. DiPlay takes them again as soon as the card closes. Until you set it yourself, it turns on when the default home is DiYou com.smg.dydesktop older than 3.0.0, and stays off otherwise. After you set it, your choice is kept. Applies immediately. Needs the wheel-key accessibility service.</string>
+    <string name="diyou_air_card_service_title">Turn on the accessibility service</string>
+    <string name="diyou_air_card_service_message">This option sees DiYou\'s air card through the DiPlay-Song accessibility service, which is off. Turn it on in the system accessibility settings. The option applies as soon as the service is running.</string>
     <string name="cluster_song_on_change">Song only when it changes</string>
     <string name="cluster_song_on_change_description">A new song shows on the dashboard for 5 seconds, then the card is emptied. Pause and play alone do not show it again.</string>
     <string name="carplay_calls_on_dashboard">CarPlay calls on the dashboard</string>

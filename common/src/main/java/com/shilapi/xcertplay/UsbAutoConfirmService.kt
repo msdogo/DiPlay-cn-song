@@ -15,13 +15,18 @@ import android.view.accessibility.AccessibilityNodeInfo
  * An accessibility service to automatically check "Always allow / Use by default"
  * and click "OK / Confirm" when the Android system USB permission dialog appears for DiPlay.
  */
-class UsbAutoConfirmService : AccessibilityService() {
+/**
+ * The one accessibility service: USB permission prompts, and the steering-wheel keys that used to
+ * live in [WheelKeyService]. Android shows a single switch for both.
+ */
+class UsbAutoConfirmService : WheelKeyService() {
 
     private var lastClickTime = -DEBOUNCE_MILLIS
     private var usbWindowId: Int? = null
     private var ignoredWindowId: Int? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        super.onAccessibilityEvent(event)
         if (event == null) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val className = event.className?.toString()
@@ -72,7 +77,10 @@ class UsbAutoConfirmService : AccessibilityService() {
         }
     }
 
-    override fun onInterrupt() { usbWindowId = null }
+    override fun onInterrupt() {
+        super.onInterrupt()
+        usbWindowId = null
+    }
 
     private fun visit(node: AccessibilityNodeInfo, depth: Int = 0, action: (AccessibilityNodeInfo) -> Boolean): Boolean {
         if (depth > 32) return false

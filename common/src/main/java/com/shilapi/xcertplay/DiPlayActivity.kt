@@ -2673,6 +2673,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                                 render()
                             }, matchButton(10, 56))
                             card.addView(label(getString(R.string.turn_card_overlay_note), 14, MUTED))
+                            toggle(card, getString(R.string.turn_card_show_lanes),
+                                getString(R.string.turn_card_show_lanes_description),
+                                AirPlayPersistence.loadClusterTurnCardShowLanes(this)) {
+                                AirPlayPersistence.saveClusterTurnCardShowLanes(this, it)
+                            }
                             toggle(card, getString(R.string.turn_card_show_arrival),
                                 getString(R.string.turn_card_show_arrival_description),
                                 AirPlayPersistence.loadClusterTurnCardShowArrival(this)) {
@@ -2848,6 +2853,9 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             getString(R.string.permissions_and_connection_help), R.drawable.ic_dp_permissions) { card ->
             card.addView(label(getString(R.string.nearby_devices_connects_your_iphone_microphone_enables_sir), 16, MUTED))
             card.addView(button(getString(R.string.app_permissions), false) { openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }, matchButton(16, 60))
+            card.addView(button(getString(R.string.accessibility_settings), false) {
+                if (!UsbAutoConfirmService.openSettings(this)) toast(getString(R.string.wheel_keys_no_settings))
+            }, matchButton(10, 60))
             card.addView(button(getString(R.string.bluetooth_settings), false) { openBluetoothSettings() }, matchButton(10, 60))
             card.addView(button(getString(R.string.wireless_connection_help), false) { wirelessHelp() }, matchButton(10, 60))
         }
@@ -4694,8 +4702,24 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         val zoomAvailable = wheelMapZoomAvailable()
         val vehicleKeysOn = WheelZoomSettings.joystick(this) ||
             (zoomAvailable && WheelZoomSettings.enabled(this))
-        if (WheelZoomSettings.siriKey(this) || WheelZoomSettings.mediaPlayPause(this) || vehicleKeysOn) {
-            wheelKeyServiceControls(card)
+        wheelKeyServiceControls(card)
+        toggle(card, getString(R.string.diyou_air_card), getString(R.string.diyou_air_card_description),
+            DiYouAirCard.enabled(this)) { on ->
+            DiYouAirCard.setEnabled(this, on)
+            if (on && DiYouAirCard.needsAccessibilityPrompt(
+                    WheelKeyService.connected(), WheelKeyService.enabledInSettings(this))) {
+                appDialogBuilder()
+                    .setTitle(R.string.diyou_air_card_service_title)
+                    .setMessage(R.string.diyou_air_card_service_message)
+                    .setPositiveButton(R.string.btn_open_accessibility_setting) { _, _ ->
+                        if (!UsbAutoConfirmService.openSettings(this)) {
+                            toast(getString(R.string.wheel_keys_no_settings))
+                        }
+                    }
+                    .setNegativeButton(R.string.close, null)
+                    .show()
+            }
+            render()
         }
         siriKeyControls(card)
         toggle(card, getString(R.string.wheel_media_play_pause),
@@ -4832,6 +4856,11 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
         // would otherwise keep saying "starting…" for good (#606).
         wheelKeyStatus = label(getString(wheelKeyServiceState()), 14, if (connected) MUTED else WARNING)
         card.addView(wheelKeyStatus)
+        card.addView(label(getString(R.string.wheel_keys_open_settings_note), 13, MUTED))
+        val open = button(getString(R.string.wheel_keys_open_settings), false) {
+            if (!UsbAutoConfirmService.openSettings(this)) toast(getString(R.string.wheel_keys_no_settings))
+        }
+        card.addView(open, matchButton(10, 56))
         if (!connected) {
             // The car's own accessibility dump keeps the service under "Crashed services", so nothing will
             // bind it however long the row says "starting…". Name that state, and let the ADB button below
@@ -4851,11 +4880,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 }, "diplay-wheel-keys-enable").start()
             }
             card.addView(enable, matchButton(10, 56))
-            val open = button(getString(R.string.wheel_keys_open_settings), false) {
-                if (!UsbAutoConfirmService.openSettings(this)) toast(getString(R.string.wheel_keys_no_settings))
-            }
-            card.addView(open, matchButton(10, 56))
-            wheelKeyActions = listOf(enable, open)
+            wheelKeyActions = listOf(enable)
         }
     }
 

@@ -129,7 +129,7 @@
     <string name="automatic_connection">自动连接</string>
     <string name="usb_auto_confirm_title">自动确认 USB 权限</string>
     <string name="usb_auto_confirm_subtitle">有线连接 iPhone 时自动确认系统 USB 权限弹窗（需要无障碍服务）</string>
-    <string name="usb_auto_confirm_desc">在出现 CarPlay USB 权限弹窗时自动勾选默认并点击确定</string>
+    <string name="usb_auto_confirm_desc">有线连接时自动确认 USB 权限，并处理方向盘按键：导航音量、仪表缩放、CarPlay 摇杆、通话，以及可选的迪友空调卡片。</string>
     <string name="automatic_map_enabled_open_the_cluster_map_card_or_select">自动地图已启用。打开仪表盘地图卡片或选择“地图主题”。</string>
     <string name="automatic_map_setup_adb">自动地图设置 · ADB</string>
     <string name="availability_depends_on_your_head_unit_s_startup_settings">是否可用取决于车机的启动设置。</string>
@@ -137,6 +137,7 @@
     <string name="back_to_diplay">返回 DiPlay</string>
     <string name="band">频段</string>
     <string name="bluetooth_settings">蓝牙设置</string>
+    <string name="accessibility_settings">无障碍设置</string>
     <string name="byd_navigation">比亚迪导航</string>
     <string name="cancel">取消</string>
     <string name="car_home">车机主页</string>
@@ -479,6 +480,8 @@
     <string name="turn_card_overlay_large">大</string>
     <string name="reset_turn_card_overlay">重置自定义转向卡位置</string>
     <string name="turn_card_overlay_note">此卡由 DiPlay 叠在地图上，可按 2% 步进移动。iOS 玻璃卡无法单独挪动。更改后立即生效。有导航时直行也会显示。</string>
+    <string name="turn_card_show_lanes">车道卡</string>
+    <string name="turn_card_show_lanes_description">导航接近多车道路口时，在自定义转向卡下方显示各车道箭头，推荐车道为白色。没有车道数据时不显示。立即生效。</string>
     <string name="turn_card_show_arrival">到达信息</string>
     <string name="turn_card_show_arrival_description">在自定义转向卡下方显示到达时间、剩余时间和剩余距离。立即生效。</string>
     <string name="turn_card_now">即将转向</string>
@@ -662,6 +665,7 @@
     <string name="wheel_keys_enable_adb">开启方向盘按键服务 · ADB</string>
     <string name="wheel_keys_adb_failed">ADB 不可用：%1$s</string>
     <string name="wheel_keys_open_settings">打开无障碍设置</string>
+    <string name="wheel_keys_open_settings_note">随时打开系统无障碍设置，查看 DiPlay-Song 是否已开启。若一直显示正在启动，请关掉再打开一次。服务运行后，按下滚轮播放或暂停 CarPlay；上下滚动仍调节车机音量。</string>
     <string name="wheel_keys_no_settings">此车机没有无障碍设置页面，请使用 ADB 按钮。</string>
     <string name="wheel_zoom_behaviour">模式键</string>
     <string name="wheel_zoom_behaviour_toggle">切换，直到再次按下</string>
@@ -708,7 +712,11 @@
     <string name="wheel_siri_hold_duration">Siri 长按时间</string>
     <string name="wheel_key_role_back">返回</string>
     <string name="wheel_key_service_label">DiPlay 方向盘按键</string>
-    <string name="wheel_key_service_description">可选方向盘按键过滤，用于导航播报音量、仪表地图缩放、CarPlay摇杆及通话控制。不读取屏幕内容。</string>
+    <string name="wheel_key_service_description">可选方向盘按键过滤，用于导航播报音量、仪表地图缩放、CarPlay 摇杆及通话控制。开启「迪友空调卡片」后，会读取该卡片上的文字，以便把上一曲、下一曲和滚轮留给桌面。</string>
+    <string name="diyou_air_card">迪友空调卡片时让出方向盘</string>
+    <string name="diyou_air_card_description">长按语音键弹出迪友桌面的温度、风量卡片时，上一曲、下一曲和滚轮上下交给迪友。卡片消失后立刻恢复接管。没有手动设置时，系统默认桌面是迪友 com.smg.dydesktop 且版本低于 3.0.0 则打开，否则关闭；手动设置后以你的选择为准。打开后立即生效。需要方向盘按键无障碍服务。</string>
+    <string name="diyou_air_card_service_title">需要开启无障碍服务</string>
+    <string name="diyou_air_card_service_message">这个开关要通过「DiPlay-Song」无障碍服务才能看到迪友的空调卡片。当前服务未开启。请到系统无障碍设置里打开它，打开后这个开关会立即生效。</string>
     <string name="cluster_song_on_change">仅在切歌时显示</string>
     <string name="cluster_song_on_change_description">新歌曲在仪表盘上显示 5 秒，然后清空卡片。暂停和继续播放不会再次显示。</string>
     <string name="carplay_calls_on_dashboard">仪表盘显示 CarPlay 通话</string>

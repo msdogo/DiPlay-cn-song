@@ -246,6 +246,23 @@ class BydHudRouteStateTest {
         assertNull(state.currentApple())
     }
 
+    @Test
+    fun `a captured lane guidance frame marks the recommended lane`() {
+        val state = populatedState()
+        val payload = hex(
+            "00 06 00 00 00 2a" +
+                " 00 06 00 01 00 00" +
+                " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 00 00 06 00 02 ff a6" +
+                " 00 15 00 02 00 06 00 00 00 01 00 05 00 01 00 00 06 00 02 00 00" +
+                " 00 1b 00 02 00 06 00 00 00 02 00 05 00 01 02 00 06 00 02 00 00" +
+                " 00 06 00 03 00 5a",
+        )
+        state.accept(BydHudRouteState.LANE_GUIDANCE_UPDATE, payload)
+        val apple = state.currentApple()
+        assertEquals(listOf(2, 1, 3), apple?.lanes)
+        assertEquals(2, apple?.laneHighlight)
+    }
+
     private fun utf8z(value: String): IntArray =
         (value.toByteArray(Charsets.UTF_8).map { it.toInt() and 0xff } + 0).toIntArray()
 
@@ -272,6 +289,9 @@ class BydHudRouteStateTest {
         write(type)
         value.forEach(::write)
     }.toByteArray()
+
+    private fun hex(text: String): ByteArray =
+        text.split(Regex("\\s+")).filter { it.isNotEmpty() }.map { it.toInt(16).toByte() }.toByteArray()
 
     private fun tlvs(vararg values: ByteArray): ByteArray = ByteArrayOutputStream().apply {
         values.forEach(::write)

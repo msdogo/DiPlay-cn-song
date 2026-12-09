@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [29], manifest = Config.NONE)
 class WheelKeyPermissionSetupTest {
     private val context get() = RuntimeEnvironment.getApplication()
-    private val ours get() = ComponentName(context, WheelKeyService::class.java).flattenToString()
+    private val ours get() = ComponentName(context, UsbAutoConfirmService::class.java).flattenToString()
     private val other = "car.package/.Accessibility"
     private val commands = mutableListOf<String>()
     private var reading = other
@@ -31,6 +31,7 @@ class WheelKeyPermissionSetupTest {
         com.shilapi.xcertplay.hud.BydOutputSettings.setCarPlayCallControls(context, false)
         Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, other)
         Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+        context.getSharedPreferences("wheel_key_repair", android.content.Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @Test fun nullEmptyOrFailedReadDoesNotWriteTheServiceList() {
@@ -51,17 +52,13 @@ class WheelKeyPermissionSetupTest {
         }
     }
 
-    @Test fun stoppedServiceIsReboundWhileOtherServicesKeepTheirOrder() {
+    @Test fun aListedServiceThatIsNotCrashedIsLeftInTheList() {
         reading = "$other:$ours:another.package/.Service"
         assertTrue(WheelKeyService.applyServiceSettings(context, ::shell))
         val writes = commands.filter { it.contains("settings put secure enabled_accessibility_services") }
-        assertEquals(2, writes.size)
-        assertTrue(writes[0].contains("'$other:another.package/.Service'"))
-        // Android clears its crashed mark only if its observer sees the list without the service (#606).
-        assertTrue(writes[0].contains("&& sleep 1"))
-        assertFalse(writes[1].contains("sleep"))
-        assertEquals("$other:another.package/.Service:$ours",
-            Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES))
+        assertEquals(0, writes.size)
+        assertTrue(repairTrail().orEmpty(), repairTrail().orEmpty().contains("leftListed"))
+        assertFalse(repairTrail().orEmpty(), repairTrail().orEmpty().contains("removedFor="))
     }
 
     @Test fun healthyServiceIsNotRemovedForRebinding() {
@@ -143,24 +140,51 @@ class WheelKeyPermissionSetupTest {
         assertTrue(commands.any { it.contains("dumpsys accessibility") })
     }
 
-    @Test fun aServiceTheCarNoLongerMarksCrashedIsWrittenBackOnlyOnce() {
+    @Test fun aServiceTheCarNoLongerMarksCrashedIsLeftListed() {
         reading = "$other:$ours"
         dumpsys = "Enabled services:\n  $ours\nCrashed services:\n  car.package/.Accessibility\n"
         assertTrue(WheelKeyService.applyServiceSettings(context, ::shell))
-        assertEquals(2, commands.count { it.contains("settings put secure enabled_accessibility_services") })
+        assertEquals(0, commands.count { it.contains("settings put secure enabled_accessibility_services") })
+        assertTrue(repairTrail().orEmpty().contains("leftListed"))
     }
 
-    @Test fun anUnreadableCrashedListLeavesTheUsualRepair() {
+    @Test fun anUnreadableCrashedListLeavesTheServiceListed() {
         reading = "$other:$ours"
         for (dump in listOf(null, "Enabled services:\n  $ours\n")) {
             dumpsys = dump
             commands.clear()
             assertTrue(WheelKeyService.applyServiceSettings(context, ::shell))
-            assertEquals(2, commands.count { it.contains("settings put secure enabled_accessibility_services") })
+            assertEquals(0, commands.count { it.contains("settings put secure enabled_accessibility_services") })
+            assertTrue(repairTrail().orEmpty().contains("leftListed"))
         }
         assertEquals(false, WheelKeyService.crashedMark("Crashed services:\n  car.package/.Accessibility\n", ours))
         assertEquals(true, WheelKeyService.crashedMark("Crashed services:\n  $ours\n", ours))
         assertNull(WheelKeyService.crashedMark(null, ours))
+    }
+
+    @Test fun aServiceStuckInBindingServicesIsResetOnTheNextRepair() {
+        // DiLink prints Enabled and Binding on one line and has no "Crashed services" section.
+        // The service stays under Binding services, onServiceConnected never runs, and leaving
+        // it listed forever means the roller click never reaches CarPlay. The first sighting
+        // can still be a bind in progress. The next repair takes it out and writes it back.
+        reading = "$other:$ours"
+        dumpsys = "Enabled services:{{$other}, {$ours}} Binding services:{{$ours}}"
+        assertTrue(WheelKeyService.applyServiceSettings(context, ::shell))
+        assertTrue(repairTrail().orEmpty(), repairTrail().orEmpty().contains("bindingBefore=true"))
+        assertTrue(repairTrail().orEmpty(), repairTrail().orEmpty().contains("leftListed"))
+        assertEquals(0, commands.count { it.contains("settings put secure enabled_accessibility_services") })
+
+        commands.clear()
+        assertTrue(WheelKeyService.applyServiceSettings(context, ::shell))
+        val trail = repairTrail().orEmpty()
+        assertTrue(trail, trail.contains("stuckBinding"))
+        assertTrue(trail, trail.contains("removedFor="))
+        val writes = commands.filter { it.contains("settings put secure enabled_accessibility_services") }
+        assertTrue(writes.first(), writes.first().contains("&& sleep 1"))
+        assertTrue(writes.last().contains("'$other:$ours'"))
+        assertEquals(true, WheelKeyService.bindingMark(dumpsys, ours))
+        assertNull(WheelKeyService.bindingMark("Enabled services:{{$ours}}", ours))
+        assertEquals(false, WheelKeyService.bindingMark("Binding services:{{$other}}", ours))
     }
 
     private fun repairTrail(): String? = context
@@ -172,7 +196,8 @@ class WheelKeyPermissionSetupTest {
         assertTrue(WheelKeyService.applyServiceSettings(context, ::shell))
         val trail = repairTrail().orEmpty()
         assertTrue(trail, trail.contains("listed=true"))
-        assertTrue(trail, trail.contains("removedFor=1s"))
+        assertTrue(trail, trail.contains("leftListed"))
+        assertFalse(trail, trail.contains("removedFor="))
         assertTrue(trail, trail.contains("written bound=false"))
         val report = WheelKeyService.report(context)
         assertTrue(report, report.contains("lastRepair=ageMs="))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -42,6 +43,7 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
     private var yPercent = ClusterTurnCardOverlay.DEFAULT_Y_PERCENT
     private var sizePercent = ClusterTurnCardOverlay.DEFAULT_SIZE_PERCENT
     private var showArrival = true
+    private var showLanes = true
 
     private val accent = Color.rgb(10, 132, 255)
     /** Card opacity as percent; 100 keeps the historical fully-opaque look available. */
@@ -71,6 +73,13 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val rect = RectF()
+    private val laneArrow = Path()
+    private val laneArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = Color.WHITE
+    }
     init { applyPalette() }
 
     private var glyph: Drawable? = null
@@ -123,6 +132,12 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
             badgePaint.color = accent
         }
         thenTextPaint.color = roadPaint.color
+    }
+
+    fun setShowLanes(enabled: Boolean) {
+        if (enabled == showLanes) return
+        showLanes = enabled
+        invalidate()
     }
 
     fun setShowArrival(enabled: Boolean) {
@@ -192,7 +207,49 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
             )
         }
         if (showThen) drawThen(canvas, next, card.left + w, card.top.toFloat(), h)
-        drawInfoStrip(canvas, next, card.left, (card.top + h).toInt(), w.toInt(), h.toInt())
+        val laneBlock = if (showLanes && next.lanes.isNotEmpty()) h * 0.62f else 0f
+        if (laneBlock > 0f) {
+            drawLaneCard(canvas, next, card.left.toFloat(), card.top + h + h * 0.06f, w, laneBlock)
+        }
+        val infoTop = (card.top + h + (if (laneBlock > 0f) h * 0.06f + laneBlock else 0f)).toInt()
+        drawInfoStrip(canvas, next, card.left, infoTop, w.toInt(), h.toInt())
+    }
+
+    /**
+     * The lane card under the turn instruction. Each arrow is one lane; the recommended lane is
+     * bright. The phone only sends this near a multi-lane junction, so an empty list draws nothing.
+     */
+    private fun drawLaneCard(canvas: Canvas, next: ClusterTurnGuidance, left: Float, top: Float, width: Float, height: Float) {
+        val lanes = next.lanes.take(8)
+        if (lanes.isEmpty()) return
+        rect.set(left, top, left + width, top + height)
+        val radius = height * 0.28f
+        canvas.drawRoundRect(rect, radius, radius, glassPaint)
+        canvas.drawRoundRect(rect, radius, radius, strokePaint)
+        val cell = width / lanes.size
+        val arrow = height * 0.42f
+        lanes.forEachIndexed { index, code ->
+            val bright = next.laneHighlight < 0 || index == next.laneHighlight
+            laneArrowPaint.color = if (bright) Color.WHITE else Color.argb(90, 255, 255, 255)
+            laneArrowPaint.strokeWidth = if (bright) height * 0.07f else height * 0.05f
+            val cx = left + cell * index + cell / 2f
+            val cy = top + height / 2f
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.rotate(when (code) {
+                2 -> -90f
+                3 -> 90f
+                else -> 0f
+            })
+            laneArrow.rewind()
+            laneArrow.moveTo(0f, -arrow)
+            laneArrow.lineTo(0f, arrow * 0.55f)
+            laneArrow.moveTo(-arrow * 0.45f, -arrow * 0.15f)
+            laneArrow.lineTo(0f, -arrow)
+            laneArrow.lineTo(arrow * 0.45f, -arrow * 0.15f)
+            canvas.drawPath(laneArrow, laneArrowPaint)
+            canvas.restore()
+        }
     }
 
     /**

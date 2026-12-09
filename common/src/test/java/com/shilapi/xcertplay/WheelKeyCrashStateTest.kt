@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [29], manifest = Config.NONE)
 class WheelKeyCrashStateTest {
     private val context: Context = RuntimeEnvironment.getApplication()
-    private val ours = ComponentName(context, WheelKeyService::class.java).flattenToString()
+    private val ours = ComponentName(context, UsbAutoConfirmService::class.java).flattenToString()
 
     private fun dump(enabled: String, crashed: String, ageMillis: Long = 0L) {
         context.getSharedPreferences("wheel_key_repair", Context.MODE_PRIVATE).edit()

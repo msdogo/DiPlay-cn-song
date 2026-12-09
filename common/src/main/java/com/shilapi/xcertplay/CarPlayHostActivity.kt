@@ -1904,9 +1904,14 @@ open class CarPlayHostActivity : ComponentActivity() {
                 " carPlayClaimed=" + (mediaPress != null))
         }
         if (downOrUp && mediaPress != null) {
-            // For ten seconds after a Siri long press, next/previous do nothing at all: the driver
-            // is talking to Siri, and a track change is not what they meant.
-            if (ExtraWheelKey.isTrackChange(mediaPress) && ExtraWheelKey.quietAfterSiri()) {
+            DiYouAirCard.ensureLoaded(this)
+            // DiYou's air card is open: previous and next belong to that card, not to CarPlay.
+            if (DiYouAirCard.yieldsWheelKeys() && ExtraWheelKey.isTrackChange(mediaPress)) {
+                return super.dispatchKeyEvent(event)
+            }
+            // No window list: for ten seconds after a voice long press, next/previous do nothing.
+            if (!DiYouAirCard.readable && ExtraWheelKey.isTrackChange(mediaPress) &&
+                ExtraWheelKey.quietAfterSiri()) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     appendLog("Media: wheel key " + event.keyCode + " ignored; a Siri long press just happened")
                 }

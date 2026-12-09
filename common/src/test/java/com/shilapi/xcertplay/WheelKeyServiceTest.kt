@@ -261,6 +261,8 @@ class WheelKeyServiceTest {
         assertEquals("" to ours, WheelKeyService.allowedServices(ours, ours))
         for (empty in listOf("", "null", " \n")) assertEquals(null to ours, WheelKeyService.allowedServices(empty, ours))
         assertNull(WheelKeyService.allowedServices(null, ours))
+        val merged = "com.diplay.song/com.shilapi.xcertplay.UsbAutoConfirmService"
+        assertEquals(null to "$car:$merged", WheelKeyService.allowedServices("$ours:$car", merged, ours))
     }
 
     private var siriRequests = 0

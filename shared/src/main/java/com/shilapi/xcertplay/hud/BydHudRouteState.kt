@@ -1,5 +1,7 @@
 package com.shilapi.xcertplay.hud
 
+import com.shilapi.xcertplay.iap2.message.Iap2LaneGuidance
+
 internal data class BydHudGuidance(
     val distanceMeters: Int,
     /** Native HUD arrow (field 28). */
@@ -258,6 +260,14 @@ internal class BydHudRouteState(
     }
 
     private fun parseLaneUpdate(data: ByteArray): BydHudRouteChange {
+        val detailed = Iap2LaneGuidance.parse(data)
+        if (detailed.isNotEmpty()) {
+            // 1 straight, 2 left, 3 right. A highlighted angle is the direction the phone wants.
+            lanes = detailed.map { lane -> laneCode(itAngle(lane)) }.take(8)
+            val recommended = detailed.indexOfFirst { it.recommended }
+            laneHighlight = if (recommended in lanes.indices) recommended else -1
+            return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
+        }
         var highlight = -1
         val next = mutableListOf<Int>()
         forEachTlv(data) { id, value, valueLength ->
@@ -276,6 +286,17 @@ internal class BydHudRouteState(
         lanes = next.take(8)
         laneHighlight = if (lanes.isEmpty()) -1 else highlight.coerceIn(-1, lanes.lastIndex)
         return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
+    }
+
+    /** Degrees the arrow should point: the highlighted bearing when the phone sent one. */
+    private fun itAngle(lane: com.shilapi.xcertplay.iap2.message.LaneGuidanceLane): Int =
+        lane.highlightAngle ?: lane.angle
+
+    /** 1 straight, 2 left, 3 right. Thirty degrees keeps a slight bend from flipping the arrow. */
+    private fun laneCode(angle: Int): Int = when {
+        angle <= -30 -> 2
+        angle >= 30 -> 3
+        else -> 1
     }
 
     private inline fun forEachTlv(data: ByteArray, block: (Int, Int, Int) -> Unit) {

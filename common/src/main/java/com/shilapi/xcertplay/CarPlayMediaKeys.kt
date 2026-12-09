@@ -426,8 +426,15 @@ internal object CarPlayMediaKeys {
             WheelKeyLog.note("media key $source ignored: the car camera is in front")
             return
         }
-        // A Siri long press just happened: a track change would talk over what the driver asked for.
-        if (ExtraWheelKey.isTrackChange(index) && ExtraWheelKey.quietAfterSiri()) {
+        // DiYou's air card is using previous and next. The phone must not change track as well.
+        appContext?.let(DiYouAirCard::ensureLoaded)
+        if (DiYouAirCard.yieldsWheelKeys() && ExtraWheelKey.isTrackChange(index)) {
+            Log.i(TAG, "media key $source left with DiYou: the air card is open")
+            WheelKeyLog.note("media key $source left with DiYou: the air card is open")
+            return
+        }
+        // No window list: a track change would talk over a voice long press for ten seconds.
+        if (!DiYouAirCard.readable && ExtraWheelKey.isTrackChange(index) && ExtraWheelKey.quietAfterSiri()) {
             Log.i(TAG, "media key $source ignored: a Siri long press just happened")
             WheelKeyLog.note("media key $source ignored: a Siri long press just happened")
             return
