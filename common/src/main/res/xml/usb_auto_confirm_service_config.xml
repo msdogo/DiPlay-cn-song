@@ -4,7 +4,7 @@
     android:description="@string/usb_auto_confirm_desc"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:notificationTimeout="0"
+    android:notificationTimeout="50"
     android:canRetrieveWindowContent="true"
     android:canRequestFilterKeyEvents="true"
     android:accessibilityFlags="flagReportViewIds|flagRequestFilterKeyEvents|flagRetrieveInteractiveWindows" />

@@ -5,15 +5,21 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import com.shilapi.xcertplay.adb.AdbKeys
 import com.shilapi.xcertplay.adb.LocalAdb
@@ -103,8 +109,17 @@ open class WheelKeyService : AccessibilityService() {
             handler.postDelayed(this, ELIGIBILITY_POLL_MILLIS)
         }
     }
+    @Volatile private var destroyed = false
+    private val airCardScanLock = Any()
+    private var ownedAirCardExecutor: ExecutorService? = null
+    private var airCardScanActive = false
+    private var airCardScanDirty = false
+    internal var airCardExecutor: Executor? = null
+    internal var airCardWindows: () -> List<AccessibilityWindowInfo>? = { runCatching { windows }.getOrNull() }
+    private val runAirCardScan = Runnable { enqueueAirCardScan() }
 
     override fun onServiceConnected() {
+        destroyed = false
         lastObservedDoubleSiriEvent = null
         running = this
         NavigationWheelSettings.recordAuthorization(this)
@@ -118,7 +133,7 @@ open class WheelKeyService : AccessibilityService() {
         WheelKeyJournal.append(this, "service connected")
         note("wheel key service connected")
         DiYouAirCard.ensureLoaded(this)
-        refreshAirCard()
+        scheduleAirCardRefresh(immediate = true)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -134,11 +149,13 @@ open class WheelKeyService : AccessibilityService() {
         stopJoystickTimers()
         handler.removeCallbacks(pollEligibility)
         handler.removeCallbacks(endTimedMode)
+        handler.removeCallbacks(runAirCardScan)
         clearDoubleSiri()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        destroyed = true
         if (running === this) {
             running = null
             lastObservedDoubleSiriEvent = null
@@ -151,70 +168,180 @@ open class WheelKeyService : AccessibilityService() {
         clearDoubleSiri()
         WheelSiriHold.cancelAll(handler)
         handler.removeCallbacksAndMessages(null)
+        synchronized(airCardScanLock) {
+            airCardScanDirty = false
+            airCardScanActive = false
+            ownedAirCardExecutor?.shutdownNow()
+            ownedAirCardExecutor = null
+        }
         if (running == null) DiYouAirCard.reset()
         super.onDestroy()
     }
 
     open override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (!DiYouAirCard.enabled) return
+        val pkg = event.packageName?.toString()
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (event.packageName?.toString() !in DiYouAirCard.PACKAGES) return
+                if (pkg !in DiYouAirCard.PACKAGES) return
             }
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // Only DiYou opening a window can show the card; other apps only matter while the
+                // card is already visible and may have just been dismissed.
+                if (pkg !in DiYouAirCard.PACKAGES && !DiYouAirCard.cardVisible) return
+            }
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> Unit
             else -> return
         }
-        if (!DiYouAirCard.enabled) return
-        refreshAirCard()
+        scheduleAirCardRefresh()
+    }
+
+    /**
+     * Schedules a debounced, coalesced window scan on a background thread. Calling `window.root`
+     * or `getChild` on the main thread deadlocks for Android's 5 s accessibility interaction
+     * timeout whenever the inspected window belongs to DiPlay's own process.
+     */
+    private fun scheduleAirCardRefresh(immediate: Boolean = false) {
+        if (!DiYouAirCard.enabled) {
+            handler.removeCallbacks(runAirCardScan)
+            if (DiYouAirCard.cardVisible) DiYouAirCard.update(visible = false, canRead = DiYouAirCard.readable)
+            return
+        }
+        if (running !== this || destroyed) return
+        handler.removeCallbacks(runAirCardScan)
+        if (immediate) {
+            handler.post(runAirCardScan)
+        } else {
+            handler.postDelayed(runAirCardScan, AIR_CARD_DEBOUNCE_MILLIS)
+        }
+    }
+
+    private fun enqueueAirCardScan() {
+        if (running !== this || destroyed || !DiYouAirCard.enabled) return
+        val executor: Executor = synchronized(airCardScanLock) {
+            if (destroyed) return
+            airCardScanDirty = true
+            if (airCardScanActive) return
+            airCardScanActive = true
+            airCardExecutor ?: ownedAirCardExecutor ?: Executors.newSingleThreadExecutor { task ->
+                Thread(task, "diplay-air-card-scan").apply { isDaemon = true }
+            }.also { ownedAirCardExecutor = it }
+        }
+        runCatching {
+            executor.execute {
+                while (true) {
+                    val shouldRun = synchronized(airCardScanLock) {
+                        if (destroyed || !airCardScanDirty) {
+                            airCardScanActive = false
+                            airCardScanDirty = false
+                            false
+                        } else {
+                            airCardScanDirty = false
+                            true
+                        }
+                    }
+                    if (!shouldRun) return@execute
+                    if (running !== this@WheelKeyService || !DiYouAirCard.enabled) {
+                        synchronized(airCardScanLock) {
+                            airCardScanDirty = false
+                            airCardScanActive = false
+                        }
+                        return@execute
+                    }
+                    runCatching { refreshAirCardNow() }
+                }
+            }
+        }.onFailure {
+            synchronized(airCardScanLock) {
+                airCardScanDirty = false
+                airCardScanActive = false
+            }
+        }
     }
 
     /**
      * DiYou's air card is an extra window on the desktop, not a new foreground app. An empty window
      * list means the service cannot see it, so the card is not reported as gone.
      */
-    private fun refreshAirCard() {
-        if (!DiYouAirCard.enabled) {
+    private fun refreshAirCardNow() {
+        if (running !== this || destroyed || !DiYouAirCard.enabled) {
             if (DiYouAirCard.cardVisible) DiYouAirCard.update(visible = false, canRead = DiYouAirCard.readable)
             return
         }
-        val listed = runCatching { windows }.getOrNull()
+        val listed = runCatching { airCardWindows() }.getOrNull()
         if (listed.isNullOrEmpty()) {
-            DiYouAirCard.update(visible = false, canRead = false)
+            if (running === this && !destroyed && DiYouAirCard.enabled) {
+                DiYouAirCard.update(visible = false, canRead = false)
+            }
             return
         }
         var visible = false
-        for (window in listed) {
-            val root = runCatching { window.root }.getOrNull() ?: continue
-            try {
-                if (DiYouAirCard.showsCard(root.packageName?.toString(), airCardTexts(root))) {
-                    visible = true
-                    break
+        try {
+            for (window in listed) {
+                if (!isCandidateAirCardWindow(window)) continue
+                val root = runCatching { window.root }.getOrNull() ?: continue
+                try {
+                    val pkg = root.packageName?.toString()
+                    if (pkg !in DiYouAirCard.PACKAGES) continue
+                    if (DiYouAirCard.showsCard(pkg, airCardTexts(root))) {
+                        visible = true
+                        break
+                    }
+                } finally {
+                    @Suppress("DEPRECATION")
+                    runCatching { root.recycle() }
                 }
-            } finally {
+            }
+        } finally {
+            for (window in listed) {
                 @Suppress("DEPRECATION")
-                root.recycle()
+                runCatching { window.recycle() }
             }
         }
+        if (running !== this || destroyed || !DiYouAirCard.enabled) return
         val was = DiYouAirCard.cardVisible
         DiYouAirCard.update(visible, canRead = true)
         if (was != visible) note("DiYou air card visible=$visible")
     }
 
-    private fun airCardTexts(node: AccessibilityNodeInfo): List<String> {
+    private fun isCandidateAirCardWindow(window: AccessibilityWindowInfo): Boolean {
+        val type = runCatching { window.type }.getOrDefault(AccessibilityWindowInfo.TYPE_APPLICATION)
+        if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+            type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+        ) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val displayId = runCatching { window.displayId }.getOrDefault(Display.DEFAULT_DISPLAY)
+            if (displayId != Display.DEFAULT_DISPLAY) return false
+        }
+        return true
+    }
+
+    internal fun airCardTexts(node: AccessibilityNodeInfo): List<String> {
         val out = ArrayList<String>(8)
+        val rootPkg = node.packageName?.toString()
+        var visited = 0
+        var found = false
         fun walk(current: AccessibilityNodeInfo, depth: Int) {
-            if (depth > 20 || out.size > 80) return
-            current.text?.toString()?.let(out::add)
-            current.contentDescription?.toString()?.let(out::add)
-            if (DiYouAirCard.showsCard(current.packageName?.toString() ?: node.packageName?.toString(), out)) return
-            for (i in 0 until current.childCount) {
-                val child = current.getChild(i) ?: continue
+            if (found || depth > MAX_AIR_CARD_DEPTH || visited >= MAX_AIR_CARD_NODES || out.size >= MAX_AIR_CARD_TEXTS) return
+            visited++
+            current.text?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
+            current.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let(out::add)
+            if (DiYouAirCard.showsCard(current.packageName?.toString() ?: rootPkg, out)) {
+                found = true
+                return
+            }
+            val count = runCatching { current.childCount }.getOrDefault(0)
+            for (i in 0 until count) {
+                if (found || visited >= MAX_AIR_CARD_NODES || out.size >= MAX_AIR_CARD_TEXTS) return
+                val child = runCatching { current.getChild(i) }.getOrNull() ?: continue
                 try {
                     walk(child, depth + 1)
                 } finally {
                     @Suppress("DEPRECATION")
-                    child.recycle()
+                    runCatching { child.recycle() }
                 }
             }
         }
@@ -580,7 +707,7 @@ open class WheelKeyService : AccessibilityService() {
         refreshEligibility()
         armJoystickTimers() // the auto-off setting may have changed
         DiYouAirCard.ensureLoaded(this)
-        refreshAirCard()
+        scheduleAirCardRefresh(immediate = true)
     }
 
     private fun clearDoubleSiri() {
@@ -618,6 +745,10 @@ open class WheelKeyService : AccessibilityService() {
         private const val ZOOM_NOTE_SOURCE = 6
         private const val ELIGIBILITY_POLL_MILLIS = 250L
         private const val ROUTE_CHECK_MILLIS = 1_000L
+        internal const val AIR_CARD_DEBOUNCE_MILLIS = 80L
+        private const val MAX_AIR_CARD_DEPTH = 20
+        private const val MAX_AIR_CARD_NODES = 120
+        private const val MAX_AIR_CARD_TEXTS = 80
         internal const val LEARNING_TIMEOUT_MILLIS = 10_000L
         private const val RESTORE_GRACE_MILLIS = 4_000L
         private const val RESTORE_RETRY_MILLIS = 10_000L

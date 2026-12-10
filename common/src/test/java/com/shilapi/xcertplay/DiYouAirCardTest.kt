@@ -7,14 +7,25 @@ import android.content.pm.PackageInfo
 import android.content.pm.ResolveInfo
 import android.media.AudioManager
 import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.robolectric.Shadows.shadowOf
 import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.CarPlayMediaButton
 import com.shilapi.xcertplay.hud.BydCarPlayCall
 import com.shilapi.xcertplay.orchestration.CarPlayController
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -200,6 +211,145 @@ class DiYouAirCardTest {
         CarPlayMediaKeys.onExternalMediaKey(CarPlayMediaButton.PLAY_PAUSE)
         verify(controller).sendMediaButton(CarPlayMediaButton.PLAY_PAUSE)
     }
+
+    @Test fun airCardScanRunsOffTheMainThread() {
+        val ranOnMain = AtomicBoolean(true)
+        val latch = CountDownLatch(1)
+        val diYouRoot = mockNode("com.smg.dydesktop", children = listOf(
+            mockNode("com.smg.dydesktop", text = "温度：21°"),
+            mockNode("com.smg.dydesktop", text = "风量：2"),
+        ))
+        val window = mockWindow(diYouRoot)
+        service.airCardWindows = {
+            ranOnMain.set(Looper.myLooper() == Looper.getMainLooper())
+            latch.countDown()
+            listOf(window)
+        }
+        val event = mockEvent(AccessibilityEvent.TYPE_WINDOWS_CHANGED, null)
+        service.onAccessibilityEvent(event)
+        // Must not scan synchronously on the main thread.
+        assertEquals(1, latch.count)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(WheelKeyService.AIR_CARD_DEBOUNCE_MILLIS))
+        assertTrue(latch.await(3, TimeUnit.SECONDS))
+        assertFalse("window scan must run off the main thread", ranOnMain.get())
+        // Wait briefly for DiYouAirCard.update after latch countdown.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (!DiYouAirCard.cardVisible && System.nanoTime() < deadline) Thread.sleep(5)
+        assertTrue(DiYouAirCard.readable)
+        assertTrue(DiYouAirCard.cardVisible)
+    }
+
+    @Test fun nonDiYouWindowsAreNotTraversedAndWindowsAreRecycled() {
+        service.airCardExecutor = Executor { it.run() }
+        val ownRoot = mockNode("com.diplay.song", text = "DiPlay Settings")
+        `when`(ownRoot.childCount).thenReturn(5)
+        val systemRoot = mockNode("com.android.systemui", text = "StatusBar")
+        `when`(systemRoot.childCount).thenReturn(3)
+        val ownWindow = mockWindow(ownRoot)
+        val systemWindow = mockWindow(systemRoot)
+        service.airCardWindows = { listOf(ownWindow, systemWindow) }
+
+        service.onAccessibilityEvent(mockEvent(AccessibilityEvent.TYPE_WINDOWS_CHANGED, null))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(WheelKeyService.AIR_CARD_DEBOUNCE_MILLIS))
+
+        verify(ownRoot, never()).getChild(anyInt())
+        verify(systemRoot, never()).getChild(anyInt())
+        @Suppress("DEPRECATION")
+        verify(ownRoot).recycle()
+        @Suppress("DEPRECATION")
+        verify(systemRoot).recycle()
+        @Suppress("DEPRECATION")
+        verify(ownWindow).recycle()
+        @Suppress("DEPRECATION")
+        verify(systemWindow).recycle()
+        assertTrue(DiYouAirCard.readable)
+        assertFalse(DiYouAirCard.cardVisible)
+    }
+
+    @Test fun nonDiYouWindowStateChangesSkipScanUntilCardIsVisible() {
+        val scans = AtomicInteger(0)
+        service.airCardExecutor = Executor { it.run() }
+        service.airCardWindows = {
+            scans.incrementAndGet()
+            emptyList()
+        }
+        // Flush the initial scan posted by onServiceConnected in setUp.
+        shadowOf(Looper.getMainLooper()).idle()
+        scans.set(0)
+
+        // Clicking around inside DiPlay while card is closed must not trigger scans.
+        service.onAccessibilityEvent(mockEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, "com.diplay.song"))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(WheelKeyService.AIR_CARD_DEBOUNCE_MILLIS))
+        assertEquals(0, scans.get())
+
+        // Once the card is visible, a window state change can indicate dismissal and should scan.
+        DiYouAirCard.update(visible = true, canRead = true)
+        service.onAccessibilityEvent(mockEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, "com.diplay.song"))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(WheelKeyService.AIR_CARD_DEBOUNCE_MILLIS))
+        assertEquals(1, scans.get())
+    }
+
+    @Test fun rapidAccessibilityEventsAreDebouncedIntoASingleScan() {
+        val scans = AtomicInteger(0)
+        service.airCardExecutor = Executor { it.run() }
+        service.airCardWindows = {
+            scans.incrementAndGet()
+            emptyList()
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        scans.set(0)
+
+        repeat(5) {
+            service.onAccessibilityEvent(mockEvent(AccessibilityEvent.TYPE_WINDOWS_CHANGED, null))
+            service.onAccessibilityEvent(mockEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, "com.smg.dydesktop"))
+        }
+        assertEquals(0, scans.get())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(WheelKeyService.AIR_CARD_DEBOUNCE_MILLIS))
+        assertEquals(1, scans.get())
+    }
+
+    @Test fun airCardTextsBoundsEmptyNodesAndSurvivesChildErrors() {
+        val tempNode = mockNode("com.smg.dydesktop", text = "温度：23°")
+        val fanNode = mockNode("com.smg.dydesktop", text = "风量：3")
+        val broken = mockNode("com.smg.dydesktop")
+        `when`(broken.childCount).thenReturn(3)
+        `when`(broken.getChild(0)).thenThrow(IllegalStateException("stale node"))
+        `when`(broken.getChild(1)).thenReturn(tempNode)
+        `when`(broken.getChild(2)).thenReturn(fanNode)
+        assertTrue(DiYouAirCard.showsCard("com.smg.dydesktop", service.airCardTexts(broken)))
+
+        val visits = AtomicInteger(0)
+        val emptyChild = mockNode("com.smg.dydesktop")
+        val huge = mock(AccessibilityNodeInfo::class.java)
+        `when`(huge.packageName).thenReturn("com.smg.dydesktop")
+        `when`(huge.childCount).thenReturn(500)
+        `when`(huge.getChild(anyInt())).thenAnswer {
+            visits.incrementAndGet()
+            emptyChild
+        }
+        service.airCardTexts(huge)
+        assertTrue("visited nodes should be capped, was ${visits.get()}", visits.get() <= 120)
+    }
+
+    private fun mockEvent(type: Int, pkg: String?): AccessibilityEvent =
+        mock(AccessibilityEvent::class.java).also {
+            `when`(it.eventType).thenReturn(type)
+            `when`(it.packageName).thenReturn(pkg)
+        }
+
+    private fun mockWindow(root: AccessibilityNodeInfo?, type: Int = AccessibilityWindowInfo.TYPE_APPLICATION): AccessibilityWindowInfo =
+        mock(AccessibilityWindowInfo::class.java).also {
+            `when`(it.type).thenReturn(type)
+            `when`(it.root).thenReturn(root)
+        }
+
+    private fun mockNode(pkg: String, text: String? = null, children: List<AccessibilityNodeInfo> = emptyList()): AccessibilityNodeInfo =
+        mock(AccessibilityNodeInfo::class.java).also { node ->
+            `when`(node.packageName).thenReturn(pkg)
+            `when`(node.text).thenReturn(text)
+            `when`(node.childCount).thenReturn(children.size)
+            children.forEachIndexed { idx, child -> `when`(node.getChild(idx)).thenReturn(child) }
+        }
 
     private fun turnZoomOn() {
         assertTrue(serviceKey(KeyEvent.KEYCODE_F1, true))
