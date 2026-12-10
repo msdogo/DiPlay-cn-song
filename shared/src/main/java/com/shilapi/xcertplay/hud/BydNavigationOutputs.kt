@@ -142,6 +142,7 @@ object BydNavigationOutputs {
                 remainingMeters = apple.remainingMeters,
                 laneHighlight = apple.laneHighlight,
                 lanes = apple.lanes,
+                laneDetails = apple.laneDetails,
                 secondIcon = secondIcon,
                 secondExit = secondExit,
             )

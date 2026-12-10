@@ -261,6 +261,77 @@ class BydHudRouteStateTest {
         val apple = state.currentApple()
         assertEquals(listOf(2, 1, 3), apple?.lanes)
         assertEquals(2, apple?.laneHighlight)
+        assertEquals(
+            listOf(
+                ClusterLane(angles = listOf(-90), highlightedAngles = emptySet(), recommended = false),
+                ClusterLane(angles = listOf(0), highlightedAngles = emptySet(), recommended = false),
+                ClusterLane(angles = listOf(0, 90), highlightedAngles = setOf(90), recommended = true),
+            ),
+            apple?.laneDetails,
+        )
+    }
+
+    @Test
+    fun `compound lane with multiple recommended lanes matches carplay main screen`() {
+        // Straight maneuver ahead (Apple type 3 = Straight), 3 lanes:
+        // lane 0: left (dim), lane 1: left+straight (straight bright), lane 2: straight (bright)
+        val state = BydHudRouteState()
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 1), tlv(0x03, 3), tlv(0x08, 0)),
+        )
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x01, 1), tlv(0x0a, 0, 0, 5, 220), tlv(0x0d, 0, 1)),
+        )
+        val withExplicitHighlight = hex(
+            "00 06 00 00 00 2a" +
+                " 00 06 00 01 00 00" +
+                " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 00 00 06 00 02 ff a6" +
+                " 00 1b 00 02 00 06 00 00 00 01 00 05 00 01 01 00 06 00 02 ff a6 00 06 00 03 00 00" +
+                " 00 15 00 02 00 06 00 00 00 02 00 05 00 01 02 00 06 00 02 00 00",
+        )
+        state.accept(BydHudRouteState.LANE_GUIDANCE_UPDATE, withExplicitHighlight)
+        val expected = listOf(
+            ClusterLane(angles = listOf(-90), highlightedAngles = emptySet(), recommended = false),
+            ClusterLane(angles = listOf(-90, 0), highlightedAngles = setOf(0), recommended = true),
+            ClusterLane(angles = listOf(0), highlightedAngles = setOf(0), recommended = true),
+        )
+        assertEquals(expected, state.currentApple()?.laneDetails)
+
+        // Same intersection when 0x0003 is omitted and 0x0002 repeats [-90, 0]:
+        // active maneuver is straight (0 deg), so straight is still highlighted on lane 1 and lane 2.
+        val withoutHighlightField = hex(
+            "00 06 00 00 00 2a" +
+                " 00 06 00 01 00 00" +
+                " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 00 00 06 00 02 ff a6" +
+                " 00 1b 00 02 00 06 00 00 00 01 00 05 00 01 02 00 06 00 02 ff a6 00 06 00 02 00 00" +
+                " 00 15 00 02 00 06 00 00 00 02 00 05 00 01 02 00 06 00 02 00 00",
+        )
+        state.accept(BydHudRouteState.LANE_GUIDANCE_UPDATE, withoutHighlightField)
+        assertEquals(expected, state.currentApple()?.laneDetails)
+    }
+
+    @Test
+    fun `clearing 0x5204 with component header and description clears lanes cleanly`() {
+        val state = populatedState()
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            hex(
+                "00 06 00 00 00 2a" +
+                    " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 02 00 06 00 02 00 00",
+            ),
+        )
+        assertEquals(1, state.currentApple()?.laneDetails?.size)
+
+        // Clear frame carrying component id 0x0000 + description text 0x0003 ("Keep right"), no 0x0002 lanes.
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x00, 0, 42), tlv(0x01, 0, 0), tlv(0x03, *utf8z("Keep right"))),
+        )
+        assertEquals(emptyList<ClusterLane>(), state.currentApple()?.laneDetails)
+        assertEquals(emptyList<Int>(), state.currentApple()?.lanes)
+        assertEquals(-1, state.currentApple()?.laneHighlight)
     }
 
     private fun utf8z(value: String): IntArray =

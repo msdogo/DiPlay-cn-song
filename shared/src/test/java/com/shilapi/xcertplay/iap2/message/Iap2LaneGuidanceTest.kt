@@ -56,6 +56,52 @@ class Iap2LaneGuidanceTest {
         assertEquals(emptyList<LaneGuidanceLane>(), Iap2LaneGuidance.parse(byteArrayOf(0, 1, 2)))
     }
 
+    @Test
+    fun parsesCompoundLaneWithRepeatedAngleTlvsAndGoodStatus() {
+        // Baidu Maps style 3-lane intersection:
+        // lane 0: not-good, left (-90)
+        // lane 1: good (1), repeated angles -90 + 0, highlight 0
+        // lane 2: preferred (2), straight (0), highlight 0
+        val payload = hex(
+            "00 06 00 00 00 2a" +
+                " 00 06 00 01 00 00" +
+                " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 00 00 06 00 02 ff a6" +
+                " 00 21 00 02 00 06 00 00 00 01 00 05 00 01 01 00 06 00 02 ff a6 00 06 00 02 00 00 00 06 00 03 00 00" +
+                " 00 1b 00 02 00 06 00 00 00 02 00 05 00 01 02 00 06 00 02 00 00 00 06 00 03 00 00",
+        )
+        val lanes = Iap2LaneGuidance.parse(payload)
+        assertEquals(3, lanes.size)
+        assertEquals(listOf(-90), lanes[0].allAngles)
+        assertEquals(false, lanes[0].recommended)
+
+        assertEquals(listOf(-90, 0), lanes[1].angles)
+        assertEquals(listOf(-90, 0), lanes[1].allAngles)
+        assertEquals(listOf(0), lanes[1].highlightAngles)
+        assertEquals(true, lanes[1].recommended)
+
+        assertEquals(listOf(0), lanes[2].allAngles)
+        assertEquals(listOf(0), lanes[2].highlightAngles)
+        assertEquals(true, lanes[2].recommended)
+        assertEquals(true, lanes[2].preferred)
+    }
+
+    @Test
+    fun parsesPackedMultiAngleTlvAndCombinesWithHighlightAngle() {
+        // Packed 4-byte 0x0002 payload carrying [-90, 0] + highlight 0
+        val payload = hex(
+            "00 06 00 00 00 2a" +
+                " 00 17 00 02 00 06 00 00 00 00 00 05 00 01 02 00 08 00 02 ff a6 00 00",
+        )
+        val lanes = Iap2LaneGuidance.parse(payload)
+        assertEquals(1, lanes.size)
+        assertEquals(listOf(-90, 0), lanes[0].allAngles)
+        assertEquals(true, lanes[0].recommended)
+
+        // Apple Maps captured lane 2 has angle 0 in 0x0002 and highlight 90 in 0x0003: both belong to allAngles.
+        val appleLanes = Iap2LaneGuidance.parse(sample)
+        assertEquals(listOf(0, 90), appleLanes[2].allAngles)
+    }
+
     private fun hex(text: String): ByteArray =
         text.split(" ").filter { it.isNotBlank() }.map { it.toInt(16).toByte() }.toByteArray()
 }

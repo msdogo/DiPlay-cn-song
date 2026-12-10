@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.hud
 
 import com.shilapi.xcertplay.iap2.message.Iap2LaneGuidance
+import com.shilapi.xcertplay.iap2.message.LaneGuidanceLane
 
 internal data class BydHudGuidance(
     val distanceMeters: Int,
@@ -27,6 +28,8 @@ internal data class BydAppleManeuver(
      * detail for it — the "then" preview on the turn card. Null while either is missing.
      */
     val second: BydAppleSecondTurn? = null,
+    /** Full per-lane directions and highlights parsed from 0x5204. */
+    val laneDetails: List<ClusterLane> = emptyList(),
 )
 
 internal data class BydAppleSecondTurn(
@@ -70,6 +73,7 @@ internal class BydHudRouteState(
     private var remainingMeters: Long? = null
     private var laneHighlight = -1
     private var lanes: List<Int> = emptyList()
+    private var detailedLanes: List<LaneGuidanceLane> = emptyList()
     private var emptyListSinceNs: Long? = null
     private var lastRouteUpdateNs: Long? = null
     private var noRouteSinceNs: Long? = null
@@ -105,6 +109,7 @@ internal class BydHudRouteState(
             roadFor(maneuver), remainingSeconds, remainingMeters, arrivalEpochSeconds,
             laneHighlight, lanes,
             secondManeuver(),
+            resolveLaneDetails(maneuver),
         )
     }
 
@@ -130,6 +135,7 @@ internal class BydHudRouteState(
         remainingMeters = null
         laneHighlight = -1
         lanes = emptyList()
+        detailedLanes = emptyList()
         maneuverList = emptyList()
         emptyListSinceNs = null
         lastRouteUpdateNs = null
@@ -262,12 +268,27 @@ internal class BydHudRouteState(
     private fun parseLaneUpdate(data: ByteArray): BydHudRouteChange {
         val detailed = Iap2LaneGuidance.parse(data)
         if (detailed.isNotEmpty()) {
-            // 1 straight, 2 left, 3 right. A highlighted angle is the direction the phone wants.
-            lanes = detailed.map { lane -> laneCode(itAngle(lane)) }.take(8)
-            val recommended = detailed.indexOfFirst { it.recommended }
+            detailedLanes = detailed.take(8)
+            // Legacy 1-code summary kept for callers/tests that inspect [lanes] + [laneHighlight].
+            lanes = detailedLanes.map { lane -> laneCode(itAngle(lane)) }
+            val recommended = detailedLanes.indexOfFirst { it.preferred }
+                .takeIf { it >= 0 } ?: detailedLanes.indexOfFirst { it.recommended }
             laneHighlight = if (recommended in lanes.indices) recommended else -1
             return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
         }
+        // Standard iAP2 0x5204 clears the lane strip by sending an empty body or component header
+        // (id 0x0000) with no 0x0002 lane groups; never misparse 0x0003 description text as lanes.
+        var hasComponentId = false
+        forEachTlv(data) { id, _, _ ->
+            if (id == 0x0000) hasComponentId = true
+        }
+        if (data.isEmpty() || hasComponentId) {
+            detailedLanes = emptyList()
+            lanes = emptyList()
+            laneHighlight = -1
+            return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
+        }
+        detailedLanes = emptyList()
         var highlight = -1
         val next = mutableListOf<Int>()
         forEachTlv(data) { id, value, valueLength ->
@@ -288,8 +309,74 @@ internal class BydHudRouteState(
         return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
     }
 
+    private fun resolveLaneDetails(maneuver: Maneuver): List<ClusterLane> {
+        if (detailedLanes.isNotEmpty()) {
+            val targetAngle = maneuverTargetAngle(maneuver.type, maneuver.drivingSide)
+            return detailedLanes.map { lane -> toClusterLane(lane, targetAngle) }
+        }
+        if (lanes.isEmpty()) return emptyList()
+        return lanes.mapIndexed { index, code ->
+            val angle = when (code) {
+                2 -> -90
+                3 -> 90
+                else -> 0
+            }
+            val bright = laneHighlight < 0 || index == laneHighlight
+            ClusterLane(
+                angles = listOf(angle),
+                highlightedAngles = if (bright) setOf(angle) else emptySet(),
+                recommended = bright,
+            )
+        }
+    }
+
+    private fun toClusterLane(lane: LaneGuidanceLane, maneuverTargetAngle: Int?): ClusterLane {
+        val all = lane.allAngles.ifEmpty { listOf(0) }
+        val explicitHighlights = lane.highlightAngles.filter { it in all }.toSet()
+        val highlighted: Set<Int> = when {
+            !lane.recommended && explicitHighlights.isEmpty() -> emptySet()
+            explicitHighlights.isNotEmpty() -> explicitHighlights
+            all.size == 1 -> all.toSet()
+            else -> {
+                // Some navigation apps omit 0x0003 when the highlighted direction is 0 deg (straight)
+                // and list all directions in 0x0002; disambiguate with the active maneuver bearing.
+                val matched = maneuverTargetAngle?.let { target ->
+                    all.minByOrNull { angleDistance(it, target) }
+                        ?.takeIf { angleDistance(it, target) <= 35 }
+                }
+                if (matched != null) setOf(matched) else all.toSet()
+            }
+        }
+        return ClusterLane(
+            angles = all,
+            highlightedAngles = highlighted,
+            recommended = lane.recommended || highlighted.isNotEmpty(),
+        )
+    }
+
+    private fun maneuverTargetAngle(type: Int, drivingSide: Int): Int? =
+        when (BydClusterFrame.iconFor(type, drivingSide == 1)) {
+            2 -> -90
+            3 -> 90
+            4 -> -45
+            5 -> 45
+            6 -> -135
+            7 -> 135
+            8 -> -180
+            19 -> 180
+            9 -> 0
+            else -> null
+        }
+
+    private fun angleDistance(a: Int, b: Int): Int {
+        var diff = (a - b) % 360
+        if (diff > 180) diff -= 360
+        if (diff < -180) diff += 360
+        return kotlin.math.abs(diff)
+    }
+
     /** Degrees the arrow should point: the highlighted bearing when the phone sent one. */
-    private fun itAngle(lane: com.shilapi.xcertplay.iap2.message.LaneGuidanceLane): Int =
+    private fun itAngle(lane: LaneGuidanceLane): Int =
         lane.highlightAngle ?: lane.angle
 
     /** 1 straight, 2 left, 3 right. Thirty degrees keeps a slight bend from flipping the arrow. */

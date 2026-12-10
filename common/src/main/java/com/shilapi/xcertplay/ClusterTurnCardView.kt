@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -16,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.shilapi.xcertplay.airplay.CarPlayClusterDisplay
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.airplay.ClusterTurnCardOverlay
+import com.shilapi.xcertplay.hud.ClusterLane
 import com.shilapi.xcertplay.hud.ClusterTurnGuidance
 
 /**
@@ -73,12 +73,11 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val rect = RectF()
-    private val laneArrow = Path()
-    private val laneArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val laneGlyph = ClusterLaneGlyph()
+    private val laneDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
+        strokeWidth = 1.5f
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        color = Color.WHITE
     }
     init { applyPalette() }
 
@@ -132,6 +131,7 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
             badgePaint.color = accent
         }
         thenTextPaint.color = roadPaint.color
+        laneDividerPaint.color = Color.argb((alpha * 0.17f).toInt().coerceIn(22, 46), 255, 255, 255)
     }
 
     fun setShowLanes(enabled: Boolean) {
@@ -207,48 +207,53 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
             )
         }
         if (showThen) drawThen(canvas, next, card.left + w, card.top.toFloat(), h)
-        val laneBlock = if (showLanes && next.lanes.isNotEmpty()) h * 0.62f else 0f
+        val laneList = if (showLanes) ClusterLaneGlyph.lanesFrom(next) else emptyList()
+        val laneGap = h * 0.055f
+        val laneBlock = if (laneList.isNotEmpty()) (h * 0.44f).coerceAtLeast(38f) else 0f
         if (laneBlock > 0f) {
-            drawLaneCard(canvas, next, card.left.toFloat(), card.top + h + h * 0.06f, w, laneBlock)
+            drawLaneCard(canvas, laneList, card.left.toFloat(), card.top + h + laneGap, w, laneBlock)
         }
-        val infoTop = (card.top + h + (if (laneBlock > 0f) h * 0.06f + laneBlock else 0f)).toInt()
+        val infoTop = (card.top + h + (if (laneBlock > 0f) laneGap + laneBlock else 0f)).toInt()
         drawInfoStrip(canvas, next, card.left, infoTop, w.toInt(), h.toInt())
     }
 
     /**
-     * The lane card under the turn instruction. Each arrow is one lane; the recommended lane is
-     * bright. The phone only sends this near a multi-lane junction, so an empty list draws nothing.
+     * Compact Apple CarPlay–style lane strip under the turn banner. Lanes sit together as a
+     * centered road group with subtle lane dividers; compound lanes draw dimmed non-recommended
+     * branches underneath pure-white highlighted branches on a shared stem.
      */
-    private fun drawLaneCard(canvas: Canvas, next: ClusterTurnGuidance, left: Float, top: Float, width: Float, height: Float) {
-        val lanes = next.lanes.take(8)
+    private fun drawLaneCard(
+        canvas: Canvas,
+        lanes: List<ClusterLane>,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+    ) {
         if (lanes.isEmpty()) return
         rect.set(left, top, left + width, top + height)
-        val radius = height * 0.28f
+        val radius = height * 0.36f
         canvas.drawRoundRect(rect, radius, radius, glassPaint)
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
-        val cell = width / lanes.size
-        val arrow = height * 0.42f
-        lanes.forEachIndexed { index, code ->
-            val bright = next.laneHighlight < 0 || index == next.laneHighlight
-            laneArrowPaint.color = if (bright) Color.WHITE else Color.argb(90, 255, 255, 255)
-            laneArrowPaint.strokeWidth = if (bright) height * 0.07f else height * 0.05f
-            val cx = left + cell * index + cell / 2f
-            val cy = top + height / 2f
-            canvas.save()
-            canvas.translate(cx, cy)
-            canvas.rotate(when (code) {
-                2 -> -90f
-                3 -> 90f
-                else -> 0f
-            })
-            laneArrow.rewind()
-            laneArrow.moveTo(0f, -arrow)
-            laneArrow.lineTo(0f, arrow * 0.55f)
-            laneArrow.moveTo(-arrow * 0.45f, -arrow * 0.15f)
-            laneArrow.lineTo(0f, -arrow)
-            laneArrow.lineTo(arrow * 0.45f, -arrow * 0.15f)
-            canvas.drawPath(laneArrow, laneArrowPaint)
-            canvas.restore()
+
+        val padX = height * 0.30f
+        val innerWidth = (width - padX * 2f).coerceAtLeast(1f)
+        val slot = minOf(innerWidth / lanes.size, height * 1.04f)
+        val groupWidth = slot * lanes.size
+        val groupLeft = left + (width - groupWidth) / 2f
+        val scale = minOf(height * 0.62f, slot * 0.74f)
+        val cy = top + height / 2f
+        val forceBright = lanes.none { it.recommended || it.highlightedAngles.isNotEmpty() }
+        val dividerTop = top + height * 0.27f
+        val dividerBottom = top + height * 0.73f
+
+        lanes.forEachIndexed { index, lane ->
+            if (index > 0) {
+                val divX = groupLeft + slot * index
+                canvas.drawLine(divX, dividerTop, divX, dividerBottom, laneDividerPaint)
+            }
+            val cx = groupLeft + slot * index + slot / 2f
+            laneGlyph.drawLane(canvas, lane, cx, cy, scale, forceBright)
         }
     }
 

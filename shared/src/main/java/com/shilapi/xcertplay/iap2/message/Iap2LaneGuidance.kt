@@ -7,17 +7,40 @@ import com.shilapi.xcertplay.iap2.wire.Iap2ParameterList
  * One lane from iAP2 `0x5204 LaneGuidanceInfoUpdate`.
  *
  * <p>Field ids come from the iOS `AccessoryNavigation.framework` and the RGI hook's TLV tables:
- * outer id 2 carries a lane, and inside it 0 = index, 1 = status, 2 = angle, 3 = angle-highlight.
+ * outer id 2 carries a lane, and inside it 0 = index, 1 = status (0 NotGood, 1 Good, 2 Preferred),
+ * 2 = angle (repeatable for compound lanes such as left+straight), 3 = angle-highlight.
  * Angles are signed degrees: 0 straight, positive right, negative left (measured on the car).
  */
 data class LaneGuidanceLane(
     val index: Int,
     val status: Int,
-    val angle: Int,
-    val highlightAngle: Int?,
+    val angles: List<Int>,
+    val highlightAngles: List<Int> = emptyList(),
 ) {
-    /** The car marks the lane it recommends with status 2 (measured on the car). */
-    val recommended: Boolean get() = status == 2
+    /** Primary single angle for legacy callers; prefer [allAngles] for compound lanes. */
+    val angle: Int get() = angles.firstOrNull() ?: highlightAngles.firstOrNull() ?: 0
+
+    /** First highlighted direction angle from TLV 0x0003, or null when absent. */
+    val highlightAngle: Int? get() = highlightAngles.firstOrNull()
+
+    /** Every distinct direction angle in this lane, combining unhighlighted and highlighted angles. */
+    val allAngles: List<Int>
+        get() = buildList {
+            for (a in angles) if (a !in this) add(a)
+            for (h in highlightAngles) if (h !in this) add(h)
+        }
+
+    /** Status 1 (Good) and 2 (Preferred) are usable/recommended lanes; 0 is NotGood. */
+    val recommended: Boolean get() = status == STATUS_GOOD || status == STATUS_PREFERRED
+
+    /** Status 2 is the explicitly preferred lane when multiple lanes are usable. */
+    val preferred: Boolean get() = status == STATUS_PREFERRED
+
+    companion object {
+        const val STATUS_NOT_GOOD = 0
+        const val STATUS_GOOD = 1
+        const val STATUS_PREFERRED = 2
+    }
 }
 
 /** Parser for the lane list in iAP2 `0x5204`. */
@@ -41,8 +64,8 @@ object Iap2LaneGuidance {
             LaneGuidanceLane(
                 index = fields.first(FIELD_INDEX)?.u16() ?: 0,
                 status = fields.first(FIELD_STATUS)?.u8() ?: 0,
-                angle = fields.first(FIELD_ANGLE)?.s16() ?: 0,
-                highlightAngle = fields.first(FIELD_ANGLE_HIGHLIGHT)?.s16(),
+                angles = fields.all(FIELD_ANGLE).flatMap { it.s16List() },
+                highlightAngles = fields.all(FIELD_ANGLE_HIGHLIGHT).flatMap { it.s16List() },
             )
         }.sortedBy { it.index }
     }
@@ -52,5 +75,13 @@ object Iap2LaneGuidance {
 
     private fun Iap2Parameter.u8(): Int = payload.firstOrNull()?.toInt()?.and(0xff) ?: 0
 
-    private fun Iap2Parameter.s16(): Int = u16().let { if (it and 0x8000 != 0) it - 0x10000 else it }
+    private fun Iap2Parameter.s16List(): List<Int> {
+        val bytes = payload
+        if (bytes.size < 2) return emptyList()
+        val count = bytes.size / 2
+        return List(count) { i ->
+            val raw = ((bytes[i * 2].toInt() and 0xff) shl 8) or (bytes[i * 2 + 1].toInt() and 0xff)
+            if (raw and 0x8000 != 0) raw - 0x10000 else raw
+        }
+    }
 }

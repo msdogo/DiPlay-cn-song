@@ -97,7 +97,7 @@ object CarPlayGlance {
     private fun describeLanes(lanes: List<LaneGuidanceLane>, payload: ByteArray): String {
         if (lanes.isEmpty()) return "lane strip cleared"
         val strip = lanes.joinToString("; ") {
-            "i=${it.index} st=${it.status} a=${it.angle} h=${it.highlightAngle}"
+            "i=${it.index} st=${it.status} a=${it.angles} h=${it.highlightAngles}"
         }
         return "lanes=${lanes.size} [$strip] raw=" + payload.joinToString("") {
             "%02x".format(it.toInt() and 0xff)
