@@ -81,8 +81,22 @@ internal class ClusterLaneGlyph {
         }
     }
 
+    private var brightColor = NIGHT_BRIGHT_COLOR
+    private var dimColor = NIGHT_DIM_COLOR
+
+    /** Switches active and dimmed lane arrow colors between dark (night) and light (day) cards. */
+    fun setNightMode(night: Boolean) {
+        if (night) {
+            brightColor = NIGHT_BRIGHT_COLOR
+            dimColor = NIGHT_DIM_COLOR
+        } else {
+            brightColor = DAY_BRIGHT_COLOR
+            dimColor = DAY_DIM_COLOR
+        }
+    }
+
     private fun configurePaints(scale: Float, bright: Boolean) {
-        val color = if (bright) BRIGHT_COLOR else DIM_COLOR
+        val color = if (bright) brightColor else dimColor
         stemPaint.color = color
         stemPaint.strokeWidth = scale * if (bright) 0.145f else 0.132f
         headPaint.color = color
@@ -242,8 +256,10 @@ internal class ClusterLaneGlyph {
 
     companion object {
         private const val INV_SQRT2 = 0.70710677f
-        internal const val BRIGHT_COLOR = Color.WHITE
-        internal val DIM_COLOR = Color.argb(96, 255, 255, 255)
+        internal const val NIGHT_BRIGHT_COLOR = Color.WHITE
+        internal val NIGHT_DIM_COLOR = Color.argb(78, 255, 255, 255)
+        internal val DAY_BRIGHT_COLOR = Color.rgb(20, 24, 31)
+        internal val DAY_DIM_COLOR = Color.argb(82, 20, 24, 31)
 
         /** Classifies a signed iAP2 lane bearing in degrees into one canonical [LaneDirection]. */
         fun directionForAngle(angle: Int): LaneDirection {

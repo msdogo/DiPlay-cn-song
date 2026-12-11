@@ -59,7 +59,13 @@ internal class BydHudRouteState(
     private val keepAcrossNoRoute: Boolean = false,
     private val noRouteHideNs: Long = NO_ROUTE_HIDE_NS,
 ) {
-    private data class Maneuver(val type: Int, val drivingSide: Int, val afterRoad: String)
+    private data class Maneuver(
+        val type: Int,
+        val drivingSide: Int,
+        val afterRoad: String,
+        val description: String = "",
+        val linkedLaneIndex: Int? = null,
+    )
 
     private val maneuvers = mutableMapOf<Int, Maneuver>()
     /** Maneuver indices of the current list (TLV 0x0d): entry 0 is the next turn, entry 1 the one after. */
@@ -71,9 +77,19 @@ internal class BydHudRouteState(
     private var arrivalEpochSeconds: Long? = null
     private var remainingSeconds: Long? = null
     private var remainingMeters: Long? = null
-    private var laneHighlight = -1
-    private var lanes: List<Int> = emptyList()
-    private var detailedLanes: List<LaneGuidanceLane> = emptyList()
+    /** Cached 0x5204 lane strips keyed by outer TLV 0x0001 LaneGuidanceIndex. */
+    private val laneGuidances = mutableMapOf<Int, List<LaneGuidanceLane>>()
+    /** Current lane guidance index from 0x5201 TLV 0x10, or null if the phone never sent 0x10. */
+    private var activeLaneIndex: Int? = null
+    /** Whether lanes are currently visible from 0x5201 TLV 0x12, or null if never sent. */
+    private var laneGuidanceShowing: Boolean? = null
+    /** Total lane guidance count from 0x5201 TLV 0x11, or null if never sent. */
+    private var laneGuidanceTotalCount: Int? = null
+    /** Latest 0x5204 strip for senders/tests that never send 0x5201 0x10/0x11/0x12. */
+    private var lastUnindexedLanes: List<LaneGuidanceLane> = emptyList()
+    /** Legacy synthetic lane payload fields (used only by non-iAP2 test payloads). */
+    private var legacyLaneHighlight = -1
+    private var legacyLanes: List<Int> = emptyList()
     private var emptyListSinceNs: Long? = null
     private var lastRouteUpdateNs: Long? = null
     private var noRouteSinceNs: Long? = null
@@ -104,12 +120,31 @@ internal class BydHudRouteState(
     /** Next maneuver as Apple sent it, for outputs with a richer icon set than the HUD. */
     fun currentApple(): BydAppleManeuver? {
         val maneuver = activeManeuver() ?: return null
+        val activeDetailed = activeDetailedLanes(maneuver)
+        val summaryLanes: List<Int>
+        val summaryHighlight: Int
+        val resolvedDetails: List<ClusterLane>
+        if (activeDetailed.isNotEmpty()) {
+            summaryLanes = activeDetailed.map { lane -> laneCode(itAngle(lane)) }
+            val recommended = activeDetailed.indexOfFirst { it.preferred }
+                .takeIf { it >= 0 } ?: activeDetailed.indexOfFirst { it.recommended }
+            summaryHighlight = if (recommended in summaryLanes.indices) recommended else -1
+            resolvedDetails = resolveLaneDetails(activeDetailed, maneuver)
+        } else if (legacyLanes.isNotEmpty() && laneGuidanceShowing != false && laneGuidanceTotalCount != 0) {
+            summaryLanes = legacyLanes
+            summaryHighlight = legacyLaneHighlight
+            resolvedDetails = legacyLaneDetails()
+        } else {
+            summaryLanes = emptyList()
+            summaryHighlight = -1
+            resolvedDetails = emptyList()
+        }
         return BydAppleManeuver(
             distanceMeters, maneuver.type, maneuver.drivingSide,
             roadFor(maneuver), remainingSeconds, remainingMeters, arrivalEpochSeconds,
-            laneHighlight, lanes,
+            summaryHighlight, summaryLanes,
             secondManeuver(),
-            resolveLaneDetails(maneuver),
+            resolvedDetails,
         )
     }
 
@@ -133,9 +168,13 @@ internal class BydHudRouteState(
         arrivalEpochSeconds = null
         remainingSeconds = null
         remainingMeters = null
-        laneHighlight = -1
-        lanes = emptyList()
-        detailedLanes = emptyList()
+        laneGuidances.clear()
+        activeLaneIndex = null
+        laneGuidanceShowing = null
+        laneGuidanceTotalCount = null
+        lastUnindexedLanes = emptyList()
+        legacyLaneHighlight = -1
+        legacyLanes = emptyList()
         maneuverList = emptyList()
         emptyListSinceNs = null
         lastRouteUpdateNs = null
@@ -166,8 +205,21 @@ internal class BydHudRouteState(
         return maneuvers[activeIndex]
     }
 
-    // The road the driver turns onto is what the next instruction is about; fall back to the current one.
-    private fun roadFor(maneuver: Maneuver): String = maneuver.afterRoad.ifEmpty { currentRoad }
+    /**
+     * Turn hint / road label for the next maneuver.
+     *
+     * Apple Maps fills [Maneuver.afterRoad] (0x5202 TLV 0x04), whereas Baidu Maps fills
+     * [Maneuver.description] (0x5202 TLV 0x02, e.g. "进入 滨湖路"). When both exist and the
+     * description concisely wraps the road name, prefer the description to match CarPlay.
+     */
+    private fun roadFor(maneuver: Maneuver): String = when {
+        maneuver.afterRoad.isNotEmpty() && maneuver.description.isNotEmpty() &&
+            maneuver.description.length <= 24 && maneuver.description.contains(maneuver.afterRoad) ->
+            maneuver.description
+        maneuver.afterRoad.isNotEmpty() -> maneuver.afterRoad
+        maneuver.description.isNotEmpty() -> maneuver.description
+        else -> currentRoad
+    }
 
     /** Apple destination maneuver types, or remaining distance already at the pin. */
     private fun isAtDestination(): Boolean {
@@ -223,6 +275,22 @@ internal class BydHudRouteState(
                         firstManeuver = maneuverList.first()
                     }
                 }
+                // Official iAP2 0x5201 lane guidance lifecycle fields:
+                // 0x10 LaneGuidanceCurrentIndex (u16), 0x11 LaneGuidanceTotalCount (u16),
+                // 0x12 LaneGuidanceShowing (bool/u8).
+                type == 0x10 && valueLength >= 2 -> activeLaneIndex = u16(data, value)
+                type == 0x11 && valueLength >= 2 -> {
+                    val total = u16(data, value)
+                    laneGuidanceTotalCount = total
+                    if (total == 0) {
+                        laneGuidances.clear()
+                        activeLaneIndex = null
+                        lastUnindexedLanes = emptyList()
+                        legacyLanes = emptyList()
+                        legacyLaneHighlight = -1
+                    }
+                }
+                type == 0x12 && valueLength >= 1 -> laneGuidanceShowing = (data[value].toInt() and 0xff) != 0
             }
         }
 
@@ -241,6 +309,12 @@ internal class BydHudRouteState(
         if (firstManeuver != null) emptyListSinceNs = null
         if (state != null) routeActive = true
         if (firstManeuver != null) {
+            if (activeIndex >= 0 && activeIndex != firstManeuver!!) {
+                // Moving to a new maneuver invalidates any unindexed lane strip from the previous turn.
+                lastUnindexedLanes = emptyList()
+                legacyLanes = emptyList()
+                legacyLaneHighlight = -1
+            }
             activeIndex = firstManeuver!!
             routeActive = true
         }
@@ -253,42 +327,49 @@ internal class BydHudRouteState(
         var type: Int? = null
         var drivingSide = 0
         var afterRoad = ""
+        var description = ""
+        var linkedLaneIndex: Int? = null
         forEachTlv(data) { id, value, valueLength ->
             when {
                 id == 0x01 && valueLength >= 2 -> index = u16(data, value)
+                id == 0x02 -> description = utf8(data, value, valueLength)
                 id == 0x03 && valueLength >= 1 -> type = data[value].toInt() and 0xff
                 id == 0x04 -> afterRoad = utf8(data, value, valueLength)
                 id == 0x08 && valueLength >= 1 -> drivingSide = data[value].toInt() and 0xff
+                id == 0x0c && valueLength >= 2 -> linkedLaneIndex = u16(data, value)
             }
         }
-        if (index != null && type != null) maneuvers[index!!] = Maneuver(type!!, drivingSide, afterRoad)
+        if (index != null && type != null) {
+            maneuvers[index!!] = Maneuver(type!!, drivingSide, afterRoad, description, linkedLaneIndex)
+        }
         return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
     }
 
     private fun parseLaneUpdate(data: ByteArray): BydHudRouteChange {
-        val detailed = Iap2LaneGuidance.parse(data)
-        if (detailed.isNotEmpty()) {
-            detailedLanes = detailed.take(8)
-            // Legacy 1-code summary kept for callers/tests that inspect [lanes] + [laneHighlight].
-            lanes = detailedLanes.map { lane -> laneCode(itAngle(lane)) }
-            val recommended = detailedLanes.indexOfFirst { it.preferred }
-                .takeIf { it >= 0 } ?: detailedLanes.indexOfFirst { it.recommended }
-            laneHighlight = if (recommended in lanes.indices) recommended else -1
+        val frame = Iap2LaneGuidance.parseFrame(data)
+        if (frame != null && frame.lanes.isNotEmpty()) {
+            val capped = frame.lanes.take(8)
+            laneGuidances[frame.index] = capped
+            lastUnindexedLanes = capped
+            legacyLanes = emptyList()
+            legacyLaneHighlight = -1
             return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
         }
         // Standard iAP2 0x5204 clears the lane strip by sending an empty body or component header
         // (id 0x0000) with no 0x0002 lane groups; never misparse 0x0003 description text as lanes.
-        var hasComponentId = false
-        forEachTlv(data) { id, _, _ ->
-            if (id == 0x0000) hasComponentId = true
-        }
-        if (data.isEmpty() || hasComponentId) {
-            detailedLanes = emptyList()
-            lanes = emptyList()
-            laneHighlight = -1
+        if (data.isEmpty() || frame?.hasComponentId == true) {
+            if (frame != null && frame.hasComponentId && data.isNotEmpty()) {
+                laneGuidances.remove(frame.index)
+            } else {
+                laneGuidances.clear()
+                activeLaneIndex = null
+            }
+            lastUnindexedLanes = emptyList()
+            legacyLanes = emptyList()
+            legacyLaneHighlight = -1
             return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
         }
-        detailedLanes = emptyList()
+        lastUnindexedLanes = emptyList()
         var highlight = -1
         val next = mutableListOf<Int>()
         forEachTlv(data) { id, value, valueLength ->
@@ -304,53 +385,70 @@ internal class BydHudRouteState(
                 }
             }
         }
-        lanes = next.take(8)
-        laneHighlight = if (lanes.isEmpty()) -1 else highlight.coerceIn(-1, lanes.lastIndex)
+        legacyLanes = next.take(8)
+        legacyLaneHighlight = if (legacyLanes.isEmpty()) -1 else highlight.coerceIn(-1, legacyLanes.lastIndex)
         return if (current() != null) BydHudRouteChange.GUIDANCE else BydHudRouteChange.NONE
     }
 
-    private fun resolveLaneDetails(maneuver: Maneuver): List<ClusterLane> {
-        if (detailedLanes.isNotEmpty()) {
-            val targetAngle = maneuverTargetAngle(maneuver.type, maneuver.drivingSide)
-            return detailedLanes.map { lane -> toClusterLane(lane, targetAngle) }
+    private fun activeDetailedLanes(maneuver: Maneuver): List<LaneGuidanceLane> {
+        if (laneGuidanceShowing == false || laneGuidanceTotalCount == 0) return emptyList()
+        val idx = activeLaneIndex
+        if (idx != null) {
+            if (idx == NO_ACTIVE_LANE_INDEX) return emptyList()
+            return laneGuidances[idx].orEmpty()
         }
-        if (lanes.isEmpty()) return emptyList()
-        return lanes.mapIndexed { index, code ->
-            val angle = when (code) {
-                2 -> -90
-                3 -> 90
-                else -> 0
-            }
-            val bright = laneHighlight < 0 || index == laneHighlight
-            ClusterLane(
-                angles = listOf(angle),
-                highlightedAngles = if (bright) setOf(angle) else emptySet(),
-                recommended = bright,
-            )
+        val linked = maneuver.linkedLaneIndex
+        if (linked != null) {
+            if (linked == NO_ACTIVE_LANE_INDEX) return emptyList()
+            return laneGuidances[linked].orEmpty()
         }
+        return lastUnindexedLanes
     }
 
-    private fun toClusterLane(lane: LaneGuidanceLane, maneuverTargetAngle: Int?): ClusterLane {
+    private fun legacyLaneDetails(): List<ClusterLane> = legacyLanes.mapIndexed { index, code ->
+        val angle = when (code) {
+            2 -> -90
+            3 -> 90
+            else -> 0
+        }
+        val bright = legacyLaneHighlight < 0 || index == legacyLaneHighlight
+        ClusterLane(
+            angles = listOf(angle),
+            highlightedAngles = if (bright) setOf(angle) else emptySet(),
+            recommended = bright,
+        )
+    }
+
+    private fun resolveLaneDetails(active: List<LaneGuidanceLane>, maneuver: Maneuver): List<ClusterLane> {
+        val targetAngle = maneuverTargetAngle(maneuver.type, maneuver.drivingSide)
+        return active.map { lane -> toClusterLane(lane, targetAngle) }
+    }
+
+    private fun toClusterLane(
+        lane: LaneGuidanceLane,
+        maneuverTargetAngle: Int?,
+    ): ClusterLane {
         val all = lane.allAngles.ifEmpty { listOf(0) }
         val explicitHighlights = lane.highlightAngles.filter { it in all }.toSet()
         val highlighted: Set<Int> = when {
-            !lane.recommended && explicitHighlights.isEmpty() -> emptySet()
+            // Explicit TLV 0x0003 always identifies the active direction(s) for this lane.
             explicitHighlights.isNotEmpty() -> explicitHighlights
+            // Without 0x0003, only status == 2 (Preferred) is active; status 0 (NotGood) and
+            // status 1 (Good without 0x0003, as sent by Baidu Maps on unused lanes) stay dimmed.
+            !lane.preferred -> emptySet()
             all.size == 1 -> all.toSet()
             else -> {
-                // Some navigation apps omit 0x0003 when the highlighted direction is 0 deg (straight)
-                // and list all directions in 0x0002; disambiguate with the active maneuver bearing.
                 val matched = maneuverTargetAngle?.let { target ->
                     all.minByOrNull { angleDistance(it, target) }
                         ?.takeIf { angleDistance(it, target) <= 35 }
                 }
-                if (matched != null) setOf(matched) else all.toSet()
+                if (matched != null) setOf(matched) else emptySet()
             }
         }
         return ClusterLane(
             angles = all,
             highlightedAngles = highlighted,
-            recommended = lane.recommended || highlighted.isNotEmpty(),
+            recommended = highlighted.isNotEmpty(),
         )
     }
 
@@ -434,5 +532,6 @@ internal class BydHudRouteState(
         /** Apple iAP2 RouteGuidanceManeuverType values that mean the destination pin. */
         private val DESTINATION_MANEUVER_TYPES = setOf(10, 12, 24, 25, 27)
         private const val NO_ROUTE_HIDE_NS = 5_000_000_000L
+        private const val NO_ACTIVE_LANE_INDEX = 0xffff
     }
 }

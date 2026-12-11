@@ -4,15 +4,13 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import android.view.View
-import androidx.core.content.ContextCompat
-import com.shilapi.xcertplay.airplay.CarPlayClusterDisplay
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.airplay.ClusterTurnCardOverlay
 import com.shilapi.xcertplay.hud.ClusterLane
@@ -22,9 +20,8 @@ import com.shilapi.xcertplay.hud.ClusterTurnGuidance
  * Instruction card drawn by DiPlay on top of the dashboard map.
  *
  * Visual language follows Apple's turn banners: a dark glass capsule with a hairline stroke,
- * the maneuver glyph in a soft chip on the left, distance and road stacked on the right.
-     * Maneuver glyphs are Material Symbols (Apache 2.0), tinted white; the roundabout
- * exit number sits in a small badge on the glyph.
+ * a unified Apple CarPlay–style vector maneuver glyph on the left, distance and turn prompt
+ * stacked on the right, and a compact lane strip below when approaching a multi-lane junction.
  */
 internal class ClusterTurnCardView(context: Context) : View(context), ClusterOverlayBounds {
     override fun occupiedBounds(): RectF? {
@@ -45,7 +42,6 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
     private var showArrival = true
     private var showLanes = true
 
-    private val accent = Color.rgb(10, 132, 255)
     /** Card opacity as percent; 100 keeps the historical fully-opaque look available. */
     private var opacityPercent = 85
     private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -54,25 +50,22 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         style = Paint.Style.STROKE; strokeWidth = 2f
     }
 
-    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    }
     private val distancePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val roadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(179, 199, 199, 204); typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        color = Color.argb(218, 235, 238, 245); typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(224, 235, 235, 240); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private val thenTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(179, 199, 199, 204); textAlign = Paint.Align.CENTER
+        color = Color.argb(196, 220, 224, 232); textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val rect = RectF()
+    private val textBounds = Rect()
+    private val turnGlyph = ClusterTurnGlyph()
     private val laneGlyph = ClusterLaneGlyph()
     private val laneDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -80,11 +73,6 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         strokeCap = Paint.Cap.ROUND
     }
     init { applyPalette() }
-
-    private var glyph: Drawable? = null
-    private var glyphTag: Int = -1
-    private var thenGlyph: Drawable? = null
-    private var thenGlyphTag: Int = -1
 
     fun setLayout(xPercent: Int, yPercent: Int, sizePercent: Int) {
         this.xPercent = xPercent
@@ -103,7 +91,7 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         invalidate()
     }
 
-    /** Day: dark glass on a light map; night: lighter translucent panel for the dark map. */
+    /** Day: light frosted glass matching the bright daytime map; night: dark glass for the night map. */
     fun setNightMode(night: Boolean) {
         if (night == this.night) return
         this.night = night
@@ -115,23 +103,28 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         val alpha = (opacityPercent * 255 / 100).coerceIn(51, 255)
         if (night) {
             glassPaint.color = Color.argb(alpha, 12, 14, 18)
-            chipPaint.color = Color.argb((alpha * 0.18f).toInt().coerceAtLeast(12), 255, 255, 255)
+            chipPaint.color = Color.argb((alpha * 0.11f).toInt().coerceAtLeast(10), 255, 255, 255)
             strokePaint.color = Color.argb((alpha * 0.16f).toInt().coerceAtLeast(10), 255, 255, 255)
             distancePaint.color = Color.WHITE
-            roadPaint.color = Color.argb(245, 248, 248, 252)
+            roadPaint.color = Color.argb(218, 235, 238, 245)
             infoPaint.color = Color.WHITE
-            badgePaint.color = accent
+            thenTextPaint.color = Color.argb(196, 220, 224, 232)
+            laneDividerPaint.color = Color.argb((alpha * 0.17f).toInt().coerceIn(22, 46), 255, 255, 255)
         } else {
-            glassPaint.color = Color.argb(alpha, 28, 28, 30)
-            chipPaint.color = Color.argb((alpha * 0.18f).toInt().coerceAtLeast(12), 255, 255, 255)
-            strokePaint.color = Color.argb((alpha * 0.15f).toInt().coerceAtLeast(10), 255, 255, 255)
-            distancePaint.color = Color.WHITE
-            roadPaint.color = Color.argb(245, 248, 248, 252)
-            infoPaint.color = Color.WHITE
-            badgePaint.color = accent
+            // CarPlay Day frosted white glass so all three cards (turn, lanes, ETA) harmonize with
+            // the bright daytime map while maintaining crisp contrast over bright sky/terrain.
+            val dayAlpha = (alpha + 18).coerceAtMost(245)
+            glassPaint.color = Color.argb(dayAlpha, 246, 248, 252)
+            chipPaint.color = Color.argb((dayAlpha * 0.075f).toInt().coerceAtLeast(10), 15, 23, 42)
+            strokePaint.color = Color.argb((dayAlpha * 0.16f).toInt().coerceAtLeast(18), 15, 23, 42)
+            distancePaint.color = Color.rgb(20, 24, 31)
+            roadPaint.color = Color.argb(204, 36, 44, 58)
+            infoPaint.color = Color.rgb(24, 30, 40)
+            thenTextPaint.color = Color.argb(188, 36, 44, 58)
+            laneDividerPaint.color = Color.argb((dayAlpha * 0.16f).toInt().coerceIn(22, 46), 15, 23, 42)
         }
-        thenTextPaint.color = roadPaint.color
-        laneDividerPaint.color = Color.argb((alpha * 0.17f).toInt().coerceIn(22, 46), 255, 255, 255)
+        turnGlyph.setNightMode(night)
+        laneGlyph.setNightMode(night)
     }
 
     fun setShowLanes(enabled: Boolean) {
@@ -177,33 +170,42 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         canvas.drawRoundRect(rect, radius, radius, glassPaint)
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
 
-        val chip = h * 0.76f
-        val chipLeft = card.left + h * 0.12f
+        val chip = h * 0.72f
+        val chipLeft = card.left + h * 0.14f
         val chipTop = card.top + (h - chip) / 2f
         rect.set(chipLeft, chipTop, chipLeft + chip, chipTop + chip)
-        canvas.drawRoundRect(rect, chip * 0.26f, chip * 0.26f, chipPaint)
+        canvas.drawRoundRect(rect, chip * 0.28f, chip * 0.28f, chipPaint)
 
         val exit = next.roundaboutExit.takeIf { it in 1..9 }
-        drawGlyph(canvas, next, chipLeft, chipTop, chip, exit)
+        turnGlyph.draw(canvas, next.icon, exit, chipLeft + chip / 2f, chipTop + chip / 2f, chip * 0.78f)
 
         val textLeft = chipLeft + chip + h * 0.14f
-        var textWidth = card.left + w - h * 0.10f - textLeft
+        var textWidth = card.left + w - h * 0.12f - textLeft
         // The following-turn preview takes the card's right edge, Apple-banner style, once there
         // is room for it beside the distance and road; on a cramped card it yields.
         val showThen = next.secondIcon != 0 && textWidth > h * 1.6f
         if (showThen) textWidth -= h * 0.64f
         if (textWidth <= 0f) return
         distancePaint.textSize = h * 0.30f
-        roadPaint.textSize = h * 0.17f
-        canvas.drawText(
-            ellipsize(distanceLabel(next.distanceMeters), textWidth, distancePaint),
-            textLeft, card.top + h * 0.44f, distancePaint,
-        )
+        roadPaint.textSize = h * 0.185f
         val road = roadLabel(next)
         if (road.isNotEmpty()) {
-            canvas.drawText(
+            drawOpticallyLeftAligned(
+                canvas,
+                ellipsize(distanceLabel(next.distanceMeters), textWidth, distancePaint),
+                textLeft, card.top + h * 0.46f, distancePaint,
+            )
+            drawOpticallyLeftAligned(
+                canvas,
                 ellipsize(road, textWidth, roadPaint),
-                textLeft, card.top + h * 0.72f, roadPaint,
+                textLeft, card.top + h * 0.75f, roadPaint,
+            )
+        } else {
+            val distBaseline = card.top + h / 2f - (distancePaint.descent() + distancePaint.ascent()) / 2f
+            drawOpticallyLeftAligned(
+                canvas,
+                ellipsize(distanceLabel(next.distanceMeters), textWidth, distancePaint),
+                textLeft, distBaseline, distancePaint,
             )
         }
         if (showThen) drawThen(canvas, next, card.left + w, card.top.toFloat(), h)
@@ -268,33 +270,14 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         val blockLeft = blockRight - blockWidth
         val dividerX = blockLeft - h * 0.06f
         canvas.drawLine(dividerX, cardTop + h * 0.24f, dividerX, cardTop + h * 0.76f, strokePaint)
-        val glyphSide = h * 0.38f
+        val glyphSide = h * 0.42f
         val centreX = blockLeft + blockWidth / 2f
-        val resId = glyphRes(next.secondIcon)
-        if (resId != thenGlyphTag) {
-            thenGlyph = ContextCompat.getDrawable(context, resId)?.mutate()?.apply { setTint(Color.WHITE) }
-            thenGlyphTag = resId
-        }
-        val glyphTop = cardTop + h * 0.13f
-        thenGlyph?.setBounds(
-            (centreX - glyphSide / 2f).toInt(), glyphTop.toInt(),
-            (centreX + glyphSide / 2f).toInt(), (glyphTop + glyphSide).toInt(),
-        )
-        thenGlyph?.draw(canvas)
+        val glyphCy = cardTop + h * 0.36f
         val exit = next.secondExit.takeIf { it in 1..9 }
-        if (exit != null) {
-            val d = glyphSide * 0.46f
-            val badgeCx = centreX + glyphSide / 2f - d / 2f
-            val badgeCy = glyphTop + glyphSide - d / 2f
-            canvas.drawCircle(badgeCx, badgeCy, d / 2f, badgePaint)
-            badgeTextPaint.textSize = d * 0.62f
-            val textY = badgeCy - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
-            canvas.drawText(exit.toString(), badgeCx, textY, badgeTextPaint)
-        }
+        turnGlyph.draw(canvas, next.secondIcon, exit, centreX, glyphCy, glyphSide)
         val label = context.getString(R.string.turn_card_then)
         thenTextPaint.textSize = h * 0.14f
-        val labelWidth = thenTextPaint.measureText(label)
-        canvas.drawText(label, centreX - labelWidth / 2f, cardTop + h * 0.88f, thenTextPaint)
+        canvas.drawText(label, centreX, cardTop + h * 0.86f, thenTextPaint)
     }
 
     /** The arrival/duration/distance pill that hangs under the card, like the stock nav bar. */
@@ -350,44 +333,6 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         return parts
     }
 
-    /** Draws the tinted Material Symbols glyph; the roundabout exit number gets a corner badge. */
-    private fun drawGlyph(canvas: Canvas, next: ClusterTurnGuidance, left: Float, top: Float, side: Float, exit: Int?) {
-        val resId = glyphRes(next.icon)
-        if (resId != glyphTag) {
-            glyph = ContextCompat.getDrawable(context, resId)?.mutate()?.apply { setTint(Color.WHITE) }
-            glyphTag = resId
-        }
-        val inset = side * 0.10f
-        glyph?.setBounds(
-            (left + inset).toInt(), (top + inset).toInt(),
-            (left + side - inset).toInt(), (top + side - inset).toInt(),
-        )
-        glyph?.draw(canvas)
-        if (exit != null) {
-            val d = side * 0.42f
-            val cx = left + side - d / 2f
-            val cy = top + side - d / 2f
-            canvas.drawCircle(cx, cy, d / 2f, badgePaint)
-            badgeTextPaint.textSize = d * 0.62f
-            val textY = cy - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
-            canvas.drawText(exit.toString(), cx, textY, badgeTextPaint)
-        }
-    }
-
-    private fun glyphRes(icon: Int): Int = when (icon) {
-        2 -> R.drawable.ic_turn_card_turn_left
-        3 -> R.drawable.ic_turn_card_turn_right
-        4 -> R.drawable.ic_turn_card_turn_slight_left
-        5 -> R.drawable.ic_turn_card_turn_slight_right
-        6 -> R.drawable.ic_turn_card_turn_sharp_left
-        7 -> R.drawable.ic_turn_card_turn_sharp_right
-        8 -> R.drawable.ic_turn_card_u_turn_left
-        19 -> R.drawable.ic_turn_card_u_turn_right
-        11, 12, 17, 18 -> R.drawable.ic_turn_card_roundabout_right
-        15 -> R.drawable.ic_turn_card_sports_score
-        else -> R.drawable.ic_turn_card_straight
-    }
-
     private fun distanceLabel(meters: Int): String = when {
         meters <= 20 -> context.getString(R.string.turn_card_now)
         meters < 1000 -> context.getString(R.string.turn_card_distance_m, meters)
@@ -396,12 +341,23 @@ internal class ClusterTurnCardView(context: Context) : View(context), ClusterOve
         )
     }
 
-    private fun roadLabel(next: ClusterTurnGuidance): String =
-        if (next.roundaboutExit in 1..9) {
-            context.getString(R.string.turn_card_exit, next.roundaboutExit)
-        } else {
-            next.road
-        }
+    private fun roadLabel(next: ClusterTurnGuidance): String = when {
+        next.road.isNotEmpty() -> next.road
+        next.roundaboutExit in 1..9 -> context.getString(R.string.turn_card_exit, next.roundaboutExit)
+        else -> ""
+    }
+
+    private fun drawOpticallyLeftAligned(
+        canvas: Canvas,
+        text: String,
+        left: Float,
+        baseline: Float,
+        paint: Paint,
+    ) {
+        if (text.isEmpty()) return
+        paint.getTextBounds(text, 0, text.length, textBounds)
+        canvas.drawText(text, left - textBounds.left.coerceAtLeast(0), baseline, paint)
+    }
 
     private fun ellipsize(text: String, maxWidth: Float, paint: Paint): String {
         if (paint.measureText(text) <= maxWidth) return text

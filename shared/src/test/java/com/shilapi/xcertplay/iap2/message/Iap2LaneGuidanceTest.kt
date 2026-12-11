@@ -102,6 +102,23 @@ class Iap2LaneGuidanceTest {
         assertEquals(listOf(0, 90), appleLanes[2].allAngles)
     }
 
+    @Test
+    fun parseFrameExtractsLaneGuidanceIndexAndKeepsStatus1WithoutHighlightDim() {
+        // Baidu Maps style frame with LaneGuidanceIndex = 3, lane 0 status=1 no 0x0003, lane 1 status=2 h=90.
+        val payload = hex(
+            "00 06 00 00 00 2a" +
+                " 00 06 00 01 00 03" +
+                " 00 1b 00 02 00 06 00 00 00 00 00 05 00 01 01 00 06 00 02 ff a6 00 06 00 02 00 00" +
+                " 00 15 00 02 00 06 00 00 00 01 00 05 00 01 02 00 06 00 03 00 5a",
+        )
+        val frame = Iap2LaneGuidance.parseFrame(payload)!!
+        assertEquals(3, frame.index)
+        assertEquals(2, frame.lanes.size)
+        assertEquals(false, frame.lanes[0].recommended)
+        assertEquals(true, frame.lanes[1].recommended)
+        assertEquals(listOf(90), frame.lanes[1].highlightAngles)
+    }
+
     private fun hex(text: String): ByteArray =
         text.split(" ").filter { it.isNotBlank() }.map { it.toInt(16).toByte() }.toByteArray()
 }

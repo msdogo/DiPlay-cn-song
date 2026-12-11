@@ -334,6 +334,139 @@ class BydHudRouteStateTest {
         assertEquals(-1, state.currentApple()?.laneHighlight)
     }
 
+    @Test
+    fun `non-active lanes without highlight angle stay dimmed even when status is good`() {
+        // Real Baidu Maps captures:
+        // 1) Right turn: lane 0 left+straight (status=1, no 0x0003) -> all dim; lane 1 right (h=90) -> bright.
+        val state = BydHudRouteState()
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 1), tlv(0x02, *utf8z("进入 滨湖路")), tlv(0x03, 2), tlv(0x08, 0)),
+        )
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x01, 1), tlv(0x0a, 0, 0, 0, 171), tlv(0x0d, 0, 1)),
+        )
+        assertEquals("进入 滨湖路", state.currentApple()?.road)
+
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            hex(
+                "00 06 00 00 00 2a" +
+                    " 00 06 00 01 00 00" +
+                    " 00 1b 00 02 00 06 00 00 00 00 00 05 00 01 01 00 06 00 02 ff a6 00 06 00 02 00 00" +
+                    " 00 15 00 02 00 06 00 00 00 01 00 05 00 01 02 00 06 00 03 00 5a",
+            ),
+        )
+        assertEquals(
+            listOf(
+                ClusterLane(angles = listOf(-90, 0), highlightedAngles = emptySet(), recommended = false),
+                ClusterLane(angles = listOf(90), highlightedAngles = setOf(90), recommended = true),
+            ),
+            state.currentApple()?.laneDetails,
+        )
+
+        // 2) Left turn: lane 0 left*+straight(dim), lane 1 straight+right (status=1, no 0x0003 -> all dim).
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 2), tlv(0x02, *utf8z("进入 藏龙大道")), tlv(0x03, 1), tlv(0x08, 0)),
+        )
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x01, 1), tlv(0x0a, 0, 0, 0, 104), tlv(0x0d, 0, 2)),
+        )
+        assertEquals("进入 藏龙大道", state.currentApple()?.road)
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            hex(
+                "00 06 00 00 00 2a" +
+                    " 00 06 00 01 00 01" +
+                    " 00 1b 00 02 00 06 00 00 00 00 00 05 00 01 02 00 06 00 02 00 00 00 06 00 03 ff a6" +
+                    " 00 1b 00 02 00 06 00 00 00 01 00 05 00 01 01 00 06 00 02 00 00 00 06 00 02 00 5a",
+            ),
+        )
+        assertEquals(
+            listOf(
+                ClusterLane(angles = listOf(0, -90), highlightedAngles = setOf(-90), recommended = true),
+                ClusterLane(angles = listOf(0, 90), highlightedAngles = emptySet(), recommended = false),
+            ),
+            state.currentApple()?.laneDetails,
+        )
+    }
+
+    @Test
+    fun `0x5201 lane showing and index synchronize cached 0x5204 strips and hide stale lanes`() {
+        val state = populatedState()
+        // Phone pre-loads two 0x5204 cache entries: index 0 (straight) and index 1 (left+straight+right).
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            hex(
+                "00 06 00 00 00 2a" +
+                    " 00 06 00 01 00 00" +
+                    " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 02 00 06 00 03 00 00",
+            ),
+        )
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            hex(
+                "00 06 00 00 00 2a" +
+                    " 00 06 00 01 00 01" +
+                    " 00 21 00 02 00 06 00 00 00 00 00 05 00 01 02 00 06 00 02 ff a6 00 06 00 02 00 00 00 06 00 03 00 5a",
+            ),
+        )
+
+        // 0x5201 selects index 0 with showing=1 -> shows index 0 (not index 1 which arrived last).
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x10, 0, 0), tlv(0x11, 0, 2), tlv(0x12, 1)),
+        )
+        assertEquals(
+            listOf(ClusterLane(angles = listOf(0), highlightedAngles = setOf(0), recommended = true)),
+            state.currentApple()?.laneDetails,
+        )
+
+        // 0x5201 hides lanes (showing=0) -> cluster immediately hides the lane strip.
+        state.accept(BydHudRouteState.ROUTE_GUIDANCE_UPDATE, tlvs(tlv(0x12, 0)))
+        assertEquals(emptyList<ClusterLane>(), state.currentApple()?.laneDetails)
+        assertEquals(emptyList<Int>(), state.currentApple()?.lanes)
+
+        // 0x5201 switches to index 1 with showing=1 -> shows index 1.
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x10, 0, 1), tlv(0x12, 1)),
+        )
+        assertEquals(listOf(-90, 0, 90), state.currentApple()?.laneDetails?.single()?.angles)
+
+        // 0x5201 clears totalCount=0 -> empties cache and hides lanes.
+        state.accept(BydHudRouteState.ROUTE_GUIDANCE_UPDATE, tlvs(tlv(0x11, 0, 0)))
+        assertEquals(emptyList<ClusterLane>(), state.currentApple()?.laneDetails)
+    }
+
+    @Test
+    fun `switching to a new maneuver clears stale unindexed lanes`() {
+        val state = populatedState()
+        state.accept(
+            BydHudRouteState.LANE_GUIDANCE_UPDATE,
+            hex(
+                "00 06 00 00 00 2a" +
+                    " 00 06 00 01 00 00" +
+                    " 00 15 00 02 00 06 00 00 00 00 00 05 00 01 02 00 06 00 03 00 00",
+            ),
+        )
+        assertEquals(1, state.currentApple()?.laneDetails?.size)
+
+        // Transition to maneuver 2 (without any 0x10/0x12 lane guidance active).
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+            tlvs(tlv(0x01, 0, 2), tlv(0x03, 1), tlv(0x08, 0)),
+        )
+        state.accept(
+            BydHudRouteState.ROUTE_GUIDANCE_UPDATE,
+            tlvs(tlv(0x01, 1), tlv(0x0a, 0, 0, 3, 6), tlv(0x0d, 0, 2)),
+        )
+        assertEquals(emptyList<ClusterLane>(), state.currentApple()?.laneDetails)
+    }
+
     private fun utf8z(value: String): IntArray =
         (value.toByteArray(Charsets.UTF_8).map { it.toInt() and 0xff } + 0).toIntArray()
 

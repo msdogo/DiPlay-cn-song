@@ -19,8 +19,8 @@ android {
         applicationId = "com.diplay.song"
         minSdk = 25
         targetSdk = 37
-        versionCode = 141
-        versionName = "DiPlay-cn-song-1.0.20"
+        versionCode = 142
+        versionName = "DiPlay-cn-song-1.0.21"
 
     }
 

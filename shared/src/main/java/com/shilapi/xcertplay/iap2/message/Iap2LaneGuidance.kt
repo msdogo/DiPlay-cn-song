@@ -30,8 +30,15 @@ data class LaneGuidanceLane(
             for (h in highlightAngles) if (h !in this) add(h)
         }
 
-    /** Status 1 (Good) and 2 (Preferred) are usable/recommended lanes; 0 is NotGood. */
-    val recommended: Boolean get() = status == STATUS_GOOD || status == STATUS_PREFERRED
+    /**
+     * Whether this lane should be highlighted as usable/recommended.
+     *
+     * Note: some third-party CarPlay apps (e.g. Baidu Maps) set status=1 (Good) on non-active
+     * lanes that carry no TLV 0x0003 highlight angle, while setting TLV 0x0003 (and/or status=2)
+     * on the active lane(s). Requiring status==2 or an explicit highlight angle keeps unused
+     * lanes dimmed just like the CarPlay main screen.
+     */
+    val recommended: Boolean get() = status == STATUS_PREFERRED || highlightAngles.isNotEmpty()
 
     /** Status 2 is the explicitly preferred lane when multiple lanes are usable. */
     val preferred: Boolean get() = status == STATUS_PREFERRED
@@ -43,9 +50,18 @@ data class LaneGuidanceLane(
     }
 }
 
+/** One parsed `0x5204 LaneGuidanceInfoUpdate` frame, carrying its cache index and lane list. */
+data class LaneGuidanceUpdate(
+    val index: Int,
+    val lanes: List<LaneGuidanceLane>,
+    val hasComponentId: Boolean = true,
+)
+
 /** Parser for the lane list in iAP2 `0x5204`. */
 object Iap2LaneGuidance {
 
+    private const val FIELD_COMPONENT_ID = 0x0000
+    private const val FIELD_LANE_GUIDANCE_INDEX = 0x0001
     private const val LANE_INFORMATION = 0x0002
     private const val FIELD_INDEX = 0x0000
     private const val FIELD_STATUS = 0x0001
@@ -53,12 +69,15 @@ object Iap2LaneGuidance {
     private const val FIELD_ANGLE_HIGHLIGHT = 0x0003
 
     /**
-     * Every lane carried by one `0x5204` payload. A malformed payload yields an empty list rather
-     * than an exception: lane guidance is optional and must never break the session.
+     * Parses one `0x5204` payload including its outer `LaneGuidanceIndex` (TLV 0x0001) so callers
+     * can index cached lane strips via `0x5201`'s `LaneGuidanceCurrentIndex` (0x0010).
+     * Returns null if the payload is malformed.
      */
-    fun parse(payload: ByteArray): List<LaneGuidanceLane> {
-        val outer = runCatching { Iap2ParameterList.parse(payload) }.getOrNull() ?: return emptyList()
-        return outer.all(LANE_INFORMATION).mapNotNull { parameter ->
+    fun parseFrame(payload: ByteArray): LaneGuidanceUpdate? {
+        val outer = runCatching { Iap2ParameterList.parse(payload) }.getOrNull() ?: return null
+        val hasComponentId = outer.has(FIELD_COMPONENT_ID)
+        val laneGuidanceIndex = outer.first(FIELD_LANE_GUIDANCE_INDEX)?.u16() ?: 0
+        val lanes = outer.all(LANE_INFORMATION).mapNotNull { parameter ->
             val fields = runCatching { Iap2ParameterList.parse(parameter.payload) }.getOrNull()
                 ?: return@mapNotNull null
             LaneGuidanceLane(
@@ -68,7 +87,18 @@ object Iap2LaneGuidance {
                 highlightAngles = fields.all(FIELD_ANGLE_HIGHLIGHT).flatMap { it.s16List() },
             )
         }.sortedBy { it.index }
+        return LaneGuidanceUpdate(
+            index = laneGuidanceIndex,
+            lanes = lanes,
+            hasComponentId = hasComponentId,
+        )
     }
+
+    /**
+     * Every lane carried by one `0x5204` payload. A malformed payload yields an empty list rather
+     * than an exception: lane guidance is optional and must never break the session.
+     */
+    fun parse(payload: ByteArray): List<LaneGuidanceLane> = parseFrame(payload)?.lanes ?: emptyList()
 
     private fun Iap2Parameter.u16(): Int =
         if (payload.size >= 2) ((payload[0].toInt() and 0xff) shl 8) or (payload[1].toInt() and 0xff) else 0

@@ -84,6 +84,50 @@ class ClusterLaneGlyphTest {
         val canvas = Canvas(bitmap)
         view.draw(canvas)
         assertEquals(View.VISIBLE, view.visibility)
+
+        // Exercise every redesigned turn glyph variant including roundabout exit and "then" preview.
+        for ((icon, exit) in listOf(2 to 0, 3 to 0, 4 to 0, 5 to 0, 6 to 0, 7 to 0, 8 to 0, 19 to 0, 11 to 4, 17 to 2, 15 to 0, 9 to 0)) {
+            view.setGuidance(
+                ClusterTurnGuidance(
+                    icon = icon,
+                    roundaboutExit = exit,
+                    distanceMeters = 652,
+                    road = "进入 梁子湖大道",
+                    secondIcon = 3,
+                    secondExit = 0,
+                ),
+            )
+            view.draw(canvas)
+        }
         bitmap.recycle()
+    }
+
+    @Test
+    fun `adapts card glass, text, and glyph colors between day and night modes`() {
+        val context = RuntimeEnvironment.getApplication()
+        val view = ClusterTurnCardView(context)
+        val glassField = ClusterTurnCardView::class.java.getDeclaredField("glassPaint").apply { isAccessible = true }
+        val distField = ClusterTurnCardView::class.java.getDeclaredField("distancePaint").apply { isAccessible = true }
+        val infoField = ClusterTurnCardView::class.java.getDeclaredField("infoPaint").apply { isAccessible = true }
+
+        view.setNightMode(false)
+        val dayGlass = (glassField.get(view) as android.graphics.Paint).color
+        val dayDist = (distField.get(view) as android.graphics.Paint).color
+        val dayInfo = (infoField.get(view) as android.graphics.Paint).color
+        // Day mode uses bright frosted white glass with dark ink text.
+        assertTrue(android.graphics.Color.red(dayGlass) > 220)
+        assertTrue(android.graphics.Color.green(dayGlass) > 220)
+        assertTrue(android.graphics.Color.blue(dayGlass) > 220)
+        assertTrue(android.graphics.Color.red(dayDist) < 40)
+        assertTrue(android.graphics.Color.red(dayInfo) < 50)
+
+        view.setNightMode(true)
+        val nightGlass = (glassField.get(view) as android.graphics.Paint).color
+        val nightDist = (distField.get(view) as android.graphics.Paint).color
+        val nightInfo = (infoField.get(view) as android.graphics.Paint).color
+        // Night mode uses dark glass with crisp white text.
+        assertTrue(android.graphics.Color.red(nightGlass) < 30)
+        assertEquals(android.graphics.Color.WHITE, nightDist)
+        assertEquals(android.graphics.Color.WHITE, nightInfo)
     }
 }
