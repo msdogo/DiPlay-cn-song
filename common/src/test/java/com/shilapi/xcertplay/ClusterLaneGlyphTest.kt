@@ -12,9 +12,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ClusterLaneGlyphTest {
 
     @Test
@@ -129,5 +131,64 @@ class ClusterLaneGlyphTest {
         assertTrue(android.graphics.Color.red(nightGlass) < 30)
         assertEquals(android.graphics.Color.WHITE, nightDist)
         assertEquals(android.graphics.Color.WHITE, nightInfo)
+    }
+
+    @Test
+    fun `dimmed compound lane arrow has uniform opacity with zero alpha double-blending`() {
+        val lane = ClusterLane(
+            angles = listOf(0, 90),
+            highlightedAngles = emptySet(),
+            recommended = false,
+        )
+        for ((night, expectedMaxAlpha) in listOf(true to ClusterLaneGlyph.NIGHT_DIM_ALPHA, false to ClusterLaneGlyph.DAY_DIM_ALPHA)) {
+            val glyph = ClusterLaneGlyph().apply { setNightMode(night) }
+            val bitmap = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            glyph.drawLane(canvas, lane, cx = 80f, cy = 80f, scale = 80f, forceBright = false)
+
+            var maxAlpha = 0
+            for (y in 0 until bitmap.height) {
+                for (x in 0 until bitmap.width) {
+                    val a = android.graphics.Color.alpha(bitmap.getPixel(x, y))
+                    if (a > maxAlpha) maxAlpha = a
+                }
+            }
+            bitmap.recycle()
+            // Every pixel of the dimmed silhouette must cap at expectedMaxAlpha (+1 rounding),
+            // proving stem/arrowhead and multi-branch overlaps never double-blend.
+            assertTrue("Expected drawn pixels for night=$night", maxAlpha > 0)
+            assertTrue(
+                "Dimmed lane alpha $maxAlpha exceeded single-pass alpha $expectedMaxAlpha (night=$night)",
+                maxAlpha <= expectedMaxAlpha + 1,
+            )
+
+            // Also verify mixed bright+dim compound lane (e.g. dimmed straight + bright right):
+            // the dimmed straight arrowhead region (top quarter) must have uniform alpha <= expectedMaxAlpha + 1,
+            // while the bright right branch reaches full opacity 255.
+            val mixed = ClusterLane(
+                angles = listOf(0, 90),
+                highlightedAngles = setOf(90),
+                recommended = true,
+            )
+            val mixedBmp = Bitmap.createBitmap(160, 160, Bitmap.Config.ARGB_8888)
+            val mixedCanvas = Canvas(mixedBmp)
+            glyph.drawLane(mixedCanvas, mixed, cx = 80f, cy = 80f, scale = 80f, forceBright = false)
+            var topHeadMaxAlpha = 0
+            var overallMaxAlpha = 0
+            for (y in 0 until mixedBmp.height) {
+                for (x in 0 until mixedBmp.width) {
+                    val a = android.graphics.Color.alpha(mixedBmp.getPixel(x, y))
+                    if (a > overallMaxAlpha) overallMaxAlpha = a
+                    if (y < 68 && a > topHeadMaxAlpha) topHeadMaxAlpha = a
+                }
+            }
+            mixedBmp.recycle()
+            assertEquals(255, overallMaxAlpha)
+            assertTrue("Expected dimmed straight head pixels for night=$night", topHeadMaxAlpha > 0)
+            assertTrue(
+                "Dimmed straight arrowhead alpha $topHeadMaxAlpha exceeded $expectedMaxAlpha (night=$night)",
+                topHeadMaxAlpha <= expectedMaxAlpha + 1,
+            )
+        }
     }
 }
