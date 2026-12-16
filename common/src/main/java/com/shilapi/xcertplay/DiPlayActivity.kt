@@ -215,6 +215,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
     private var wheelKeyActions: List<android.view.View> = emptyList()
     private var wheelKeyCrashRetryAt = 0L
     private var connectButton: Button? = null
+    private var refreshClusterButton: Button? = null
     private var disconnectButton: Button? = null
     private var lastRunning: Boolean? = null
     private var pendingWireless = false
@@ -737,7 +738,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             (settingsSearchExpanded && settingsSearchBox?.hasFocus() == true)
         settingsSearchBox = null
         if (page != "settings") clearSettingsSearchState()
-        status = null; homeLastProblem = null; connectButton = null; disconnectButton = null; lastRunning = null; carButtonCard = null
+        status = null; homeLastProblem = null; connectButton = null; refreshClusterButton = null; disconnectButton = null; lastRunning = null; carButtonCard = null
         wheelKeyStatus = null
         wheelKeyActions = emptyList()
         reconnectBar = null
@@ -1041,6 +1042,26 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             homeLastProblem = label("", 15, MUTED).apply { setPadding(0, dp(14), 0, 0) }.also(card::addView)
         }
         card.addView(homeButton(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
+        refreshClusterButton = homeButton(getString(R.string.refresh_cluster_map), false) {
+            refreshClusterButton?.isEnabled = false
+            toast(getString(R.string.refreshing_cluster_map))
+            val onDone: (Boolean) -> Unit = { ok ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        refreshClusterButton?.isEnabled = true
+                        toast(getString(if (ok) R.string.cluster_map_refreshed else R.string.cluster_map_refresh_failed))
+                    }
+                }
+            }
+            val screen = CarPlayScreen.current()
+            if (screen != null) screen.refreshClusterMap(onDone)
+            else {
+                val activeController = CarPlayBackgroundSession.snapshot()?.controller
+                if (activeController != null) activeController.refreshDashboardMap(onDone)
+                else onDone(false)
+            }
+        }.apply { visibility = View.GONE }
+        card.addView(refreshClusterButton, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
         disconnectButton = homeButton(getString(R.string.disconnect), false) {
             disconnectButton?.isEnabled = false
             CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
@@ -6459,6 +6480,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             disconnectButton?.isEnabled = true
             lastRunning = running
         }
+        val showClusterRefresh = CarPlayBackgroundSession.active && AirPlayPersistence.loadClusterMapEnabled(this)
+        refreshClusterButton?.visibility = if (showClusterRefresh) View.VISIBLE else View.GONE
         connectButton?.isEnabled = setupError == null
         refreshReconnectBar()
         refreshReadiness()

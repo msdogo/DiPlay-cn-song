@@ -2,6 +2,7 @@ package com.shilapi.xcertplay
 
 import android.content.ComponentName
 import android.provider.Settings
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -22,8 +23,12 @@ class WheelKeyPermissionSetupTest {
     private var reply: String? = "\nDIPLAY_WHEEL_EXIT:0"
     private var allow = true
     private var dumpsys: String? = null
+    private val defaultBouncer = WheelKeyService.componentBouncer
+    private var bounceCalls = 0
 
     @Before fun setup() {
+        bounceCalls = 0
+        WheelKeyService.componentBouncer = { _, pause -> bounceCalls++; pause() }
         context.getSharedPreferences("diplay_navigation_wheel", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         WheelZoomSettings.setEnabled(context, false)
         WheelZoomSettings.setJoystick(context, false)
@@ -32,6 +37,10 @@ class WheelKeyPermissionSetupTest {
         Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, other)
         Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
         context.getSharedPreferences("wheel_key_repair", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @After fun tearDown() {
+        WheelKeyService.componentBouncer = defaultBouncer
     }
 
     @Test fun nullEmptyOrFailedReadDoesNotWriteTheServiceList() {
@@ -185,6 +194,45 @@ class WheelKeyPermissionSetupTest {
         assertEquals(true, WheelKeyService.bindingMark(dumpsys, ours))
         assertNull(WheelKeyService.bindingMark("Enabled services:{{$ours}}", ours))
         assertEquals(false, WheelKeyService.bindingMark("Binding services:{{$other}}", ours))
+    }
+
+    @Test fun aServiceStillBindingAfterResetEscalatesToComponentBounceAndBgAllow() {
+        // Android 10 keeps zombie binds in mBindingServices across settings writes; if Binding
+        // services still names ours after the 1 s removal, DiPlay allows background execution and
+        // bounces the service component to force AMS to purge mBindingServices.
+        reading = "$other:$ours"
+        var dumpCalls = 0
+        val dumpBeforeAndAfterReset = "Enabled services:{{$other}, {$ours}} Binding services:{{$ours}}"
+        val dumpAfterBounce = "Enabled services:{{$other}, {$ours}} Binding services:{}"
+        val dynamicShell: (String) -> String? = { command ->
+            if (command.contains("dumpsys accessibility")) {
+                dumpCalls++
+                if (dumpCalls <= 2) dumpBeforeAndAfterReset else dumpAfterBounce
+            } else {
+                shell(command)
+            }
+        }
+        // First sighting: leave listed.
+        assertTrue(WheelKeyService.applyServiceSettings(context, dynamicShell))
+        assertEquals(0, bounceCalls)
+
+        // Second sighting: stuckBinding -> 1 s reset -> still binding -> component bounce + appops.
+        commands.clear()
+        dumpCalls = 0
+        assertTrue(WheelKeyService.applyServiceSettings(context, dynamicShell))
+        val trail = repairTrail().orEmpty()
+        assertTrue(trail, trail.contains("stuckBinding"))
+        assertTrue(trail, trail.contains("bindingAfterReset=true"))
+        assertTrue(trail, trail.contains("stillBindingAfterReset"))
+        assertTrue(trail, trail.contains("bgAllowed=true"))
+        assertTrue(trail, trail.contains("componentBounced=true"))
+        assertTrue(trail, trail.contains("bindingAfterBounce=false"))
+        assertEquals(1, bounceCalls)
+        assertTrue(commands.any { it.contains("RUN_ANY_IN_BACKGROUND allow") })
+        assertTrue(commands.any { it.contains("RUN_IN_BACKGROUND allow") })
+        val report = WheelKeyService.report(context)
+        assertTrue(report, report.contains("binding=[{}]"))
+        WheelKeyService.componentBouncer = defaultBouncer
     }
 
     private fun repairTrail(): String? = context

@@ -202,6 +202,10 @@
     <string name="diplay">DiPlay</string>
     <string name="discard_changes_and_exit_settings">放弃更改并退出设置</string>
     <string name="disconnect">断开连接</string>
+    <string name="refresh_cluster_map">刷新仪表地图</string>
+    <string name="refreshing_cluster_map">正在刷新仪表地图…</string>
+    <string name="cluster_map_refreshed">已刷新仪表地图</string>
+    <string name="cluster_map_refresh_failed">未能刷新仪表地图</string>
     <string name="discovering_iphone">正在查找 iPhone</string>
     <string name="display_and_performance">显示与性能</string>
     <string name="done">完成</string>

@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -796,6 +797,7 @@ open class WheelKeyService : AccessibilityService() {
          * own adb (allowed once on the car screen). Services already in the list stay there.
          */
         fun enableOverAdb(context: Context, mayAsk: Boolean = true): LocalAdb.Access = LocalAdb(AdbKeys.load(context)).use { adb ->
+            ensureComponentEnabled(context)
             val access = adb.connect(mayAsk)
             if (access != LocalAdb.Access.READY) {
                 // The driver's own press is worth a line; the background repair logs its attempts already.
@@ -840,6 +842,7 @@ open class WheelKeyService : AccessibilityService() {
 
         private fun applyServiceSettingsLocked(context: Context, shell: (String) -> String?,
             shouldContinue: () -> Boolean): Boolean {
+            ensureComponentEnabled(context)
             // Every step that decides the outcome is kept for the diagnostic report: a driver who still
             // reads "Allowed, starting…" can then say which step the car refused (#606).
             val trail = mutableListOf<String>()
@@ -923,9 +926,11 @@ open class WheelKeyService : AccessibilityService() {
             // the mark, and when it did take the service out again for longer.
             val afterDump = if (shouldContinue() && !connected() && lists.first != null)
                 shell("dumpsys accessibility") else null
-            val markNow = crashedMark(afterDump, component(context).flattenToString())
+            val markNow = crashedMark(afterDump, ours)
+            val bindingNow = bindingMark(afterDump, ours)
             recordCrashList(context, afterDump)
             trail += "crashedAfterReset=${markNow ?: "unreadable"}"
+            trail += "bindingAfterReset=${bindingNow ?: "unreadable"}"
             if (markNow == true) {
                 trail += "stillCrashedAfterFirstReset"
                 note("wheel key service still under Crashed services; longer reset")
@@ -943,11 +948,45 @@ open class WheelKeyService : AccessibilityService() {
                 if (!shouldContinue() || !writeEnabled()) return stop("accessibility could not be turned on again")
                 if (!allowedNow(context)) return stop("the car does not list the service after the longer reset")
                 if (!connected() &&
-                    crashedMark(shell("dumpsys accessibility"), component(context).flattenToString()) == true
+                    crashedMark(shell("dumpsys accessibility"), ours) == true
                 ) {
                     trail += "stillCrashedAfterLongerReset"
                     WheelKeyJournal.append(context, "still crashed after the longer reset: the car must clear it")
                     note("wheel key service kept under Crashed services; the car must restart it")
+                }
+            } else if (!connected() && stuckBinding && bindingNow == true && lists.first != null) {
+                // Android 10's AccessibilityManagerService skips any component still in mBindingServices
+                // during settings updates, so removing it from enabled_accessibility_services alone never
+                // clears a zombie bind. Disabling and re-enabling our own service component triggers
+                // onSomePackagesChanged() in AMS, purging the stale mBindingServices entry without
+                // disturbing other accessibility services on the head unit.
+                trail += "stillBindingAfterReset"
+                note("wheel key service still under Binding services; bouncing component")
+                val bgAllowed = allowBackgroundExecution(context.packageName, shell)
+                trail += "bgAllowed=$bgAllowed"
+                if (checkedShell(
+                        "settings put secure enabled_accessibility_services '${lists.first}'",
+                        shell,
+                    ) == null
+                ) return stop("the service list could not be left without our service for bounce")
+                if (!shouldContinue()) return stop("cancelled")
+                val bounced = componentBouncer(context) {
+                    shouldContinue() && checkedShell("sleep $CRASH_RESET_PAUSE_SECONDS", shell) != null
+                }
+                trail += "componentBounced=$bounced"
+                if (!shouldContinue()) return stop("cancelled")
+                checkedShell("sleep $CRASH_RESET_PAUSE_SECONDS", shell)
+                    ?: return stop("the post-bounce settle pause could not be kept")
+                if (!shouldContinue() || !writeList(lists.second)) return stop("the service list could not be written after bounce")
+                if (!shouldContinue() || !writeEnabled()) return stop("accessibility could not be turned on after bounce")
+                if (!allowedNow(context)) return stop("the car does not list the service after bounce")
+                val bounceDump = if (shouldContinue() && !connected()) shell("dumpsys accessibility") else null
+                if (bounceDump != null) recordCrashList(context, bounceDump)
+                val bindingAfterBounce = bindingMark(bounceDump, ours)
+                trail += "bindingAfterBounce=${bindingAfterBounce ?: "unreadable"}"
+                if (!connected() && bindingAfterBounce == true) {
+                    WheelKeyJournal.append(context, "still binding after component bounce: check background autostart or restart")
+                    note("wheel key service kept under Binding services after bounce")
                 }
             }
             trail += "written bound=${connected()}"
@@ -983,10 +1022,12 @@ open class WheelKeyService : AccessibilityService() {
          */
         private fun recordCrashList(context: Context, dump: String?) {
             val enabled = section(dump, "Enabled services:")
+            val binding = section(dump, "Binding services:")
             val crashed = section(dump, "Crashed services:")
             context.getSharedPreferences(REPAIR_PREFS, Context.MODE_PRIVATE).edit()
                 .putLong("dumpAt", System.currentTimeMillis())
                 .putString("enabled", enabled)
+                .putString("binding", binding)
                 .putString("crashed", crashed)
                 .apply()
         }
@@ -1010,6 +1051,7 @@ open class WheelKeyService : AccessibilityService() {
             if (at == 0L) return "none"
             return "ageMs=${System.currentTimeMillis() - at} " +
                 "enabled=[${prefs.getString("enabled", null) ?: "section missing"}] " +
+                "binding=[${prefs.getString("binding", null) ?: "section missing"}] " +
                 "crashed=[${prefs.getString("crashed", null) ?: "section missing"}]"
         }
 
@@ -1124,8 +1166,61 @@ open class WheelKeyService : AccessibilityService() {
          * The front check matters when the service stays unbound after the retries at startup: the keys
          * stayed on "Allowed, starting…" with the car's adb working until DiPlay was restarted (#606).
          */
+        private val PACKAGE_NAME_PATTERN = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+")
+
+        /** Injectable for unit tests; default toggles UsbAutoConfirmService with DONT_KILL_APP. */
+        internal var componentBouncer: (Context, () -> Boolean) -> Boolean = ::defaultBounceServiceComponent
+
+        /** Restores UsbAutoConfirmService if a prior bounce was interrupted while disabled. */
+        internal fun ensureComponentEnabled(context: Context) {
+            runCatching {
+                val target = component(context)
+                val pm = context.packageManager
+                if (pm.getComponentEnabledSetting(target) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                    pm.setComponentEnabledSetting(
+                        target,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP,
+                    )
+                }
+            }
+        }
+
+        private fun defaultBounceServiceComponent(context: Context, pause: () -> Boolean): Boolean {
+            val target = component(context)
+            val pm = context.packageManager
+            val disabled = runCatching {
+                pm.setComponentEnabledSetting(
+                    target,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+                true
+            }.getOrDefault(false)
+            if (!disabled) return false
+            return try {
+                pause()
+            } finally {
+                runCatching {
+                    pm.setComponentEnabledSetting(
+                        target,
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                        PackageManager.DONT_KILL_APP,
+                    )
+                }
+            }
+        }
+
+        private fun allowBackgroundExecution(packageName: String, shell: (String) -> String?): Boolean {
+            if (!PACKAGE_NAME_PATTERN.matches(packageName)) return false
+            val anyBg = checkedShell("appops set $packageName RUN_ANY_IN_BACKGROUND allow", shell) != null
+            val inBg = checkedShell("appops set $packageName RUN_IN_BACKGROUND allow", shell) != null
+            return anyBg && inBg
+        }
+
         fun restoreIfNeeded(context: Context) {
             val app = context.applicationContext
+            ensureComponentEnabled(app)
             // One line per app run: whether the service was already bound, so a report can tell "never
             // bound after this start" from "bound, then stopped" (#606).
             if (!WheelKeyJournal.startedInThisProcess()) {

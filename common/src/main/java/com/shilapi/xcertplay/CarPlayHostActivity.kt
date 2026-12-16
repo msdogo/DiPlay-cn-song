@@ -1448,6 +1448,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         val presentation = ClusterMapPresentation(this, display, theme) { surface -> runOnUiThread { onClusterSurface(surface) } }
         // The system dismisses a presentation when its display goes away; allow a new one on resume.
         presentation.setOnDismissListener {
+            appendLog("Cluster map: presentation dismissed display=${display.displayId}")
             if (clusterPresentation === presentation) {
                 clusterPresentation = null
                 com.shilapi.xcertplay.hud.BydNavigationOutputs.setClusterMapShown(false)
@@ -1462,7 +1463,8 @@ open class CarPlayHostActivity : ComponentActivity() {
             presentation.setStreamActive(SCREEN_TYPE_ALT in activeScreenStreamTypes)
             applyClusterTurnOverlay()
             Log.i(ClusterMapPresentation.TAG, "cluster presentation shown display=${display.displayId} name=${display.name}")
-            appendLog("Cluster map: presentation shown display=${display.displayId} name=${display.name}")
+            // Avoid "name=" so DiagnosticRedactor keeps this cluster display lifecycle line in reports.
+            appendLog("Cluster map: presentation shown display=${display.displayId} panel=${display.name}")
         } catch (error: RuntimeException) {
             Log.w(ClusterMapPresentation.TAG, "cluster presentation failed", error)
             appendLog("Cluster map: presentation failed ${error.javaClass.simpleName}: ${error.message}")
@@ -1612,6 +1614,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             clusterSurface?.let { old -> sink?.clearSurface(SCREEN_TYPE_ALT, old) }
         }
         clusterSurface = surface
+        appendLog("Cluster map: surface ${if (surface != null) "attached" else "detached"}")
         // Never fall back to the main surface: two decoders must not draw into one Surface.
         if (surface != null) {
             if (AdbClusterRouter.enabled(this) && ClusterActivityOutput.hasConfirmedRoute() &&
@@ -1640,8 +1643,54 @@ open class CarPlayHostActivity : ComponentActivity() {
                 reconnectAfterLoss("Cluster display appeared; requesting its stream")
             }
         }
-        override fun onDisplayRemoved(displayId: Int) = Unit
-        override fun onDisplayChanged(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) {
+            if (isDestroyed) return
+            val matchesActive = clusterPresentation?.display?.displayId == displayId ||
+                clusterLayers.values.any { it.display.displayId == displayId }
+            if (!matchesActive) return
+            appendLog("Cluster map: display removed id=$displayId")
+            dismissClusterPresentation()
+        }
+        override fun onDisplayChanged(displayId: Int) {
+            if (isDestroyed) return
+            val matchesActive = clusterPresentation?.display?.displayId == displayId ||
+                clusterLayers.values.any { it.display.displayId == displayId }
+            if (!matchesActive) return
+            val display = getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(displayId)
+            val valid = display?.isValid == true
+            appendLog("Cluster map: display changed id=$displayId valid=$valid")
+            if (!valid) dismissClusterPresentation()
+        }
+    }
+
+    /**
+     * Recovers a frozen instrument-cluster map without disconnecting CarPlay: rebuilds the local
+     * cluster Presentation/SurfaceView (if active) and cycles `stopUI` -> `showUI` + keyframe on
+     * stream 111 so the iPhone navigation app redraws its cluster scene.
+     */
+    internal fun refreshClusterMap(onComplete: (Boolean) -> Unit = {}) {
+        runOnUiThread {
+            if (isDestroyed || !AirPlayPersistence.loadClusterMapEnabled(this) || !clusterOutputReady()) {
+                onComplete(false)
+                return@runOnUiThread
+            }
+            appendLog("Cluster map: manual refresh requested")
+            clusterReleasedWhileIdle = false
+            if (!AdbClusterRouter.enabled(this)) {
+                dismissClusterPresentation()
+                ensureClusterPresentation()
+            } else {
+                sink?.refreshPicture(SCREEN_TYPE_ALT)
+            }
+            val activeController = controller
+            if (activeController == null) {
+                onComplete(false)
+                return@runOnUiThread
+            }
+            activeController.refreshDashboardMap { sent ->
+                runOnUiThread { onComplete(sent) }
+            }
+        }
     }
 
     private fun clusterDisplayConfig(): AirPlayDisplayConfig? {

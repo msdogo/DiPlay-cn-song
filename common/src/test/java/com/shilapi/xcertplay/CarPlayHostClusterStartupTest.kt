@@ -275,6 +275,54 @@ class CarPlayHostClusterStartupTest {
         assertFalse(ClusterActivityOutput.launchPending)
     }
 
+    @Test fun manualClusterRefreshRebuildsPresentationAndRefreshesDashboardMap() {
+        display()
+        mockConstruction(ClusterMapPresentation::class.java).use { windows ->
+            firstFrame()
+            assertEquals(1, windows.constructed().size)
+            val firstWindow = windows.constructed().single()
+            doAnswer { inv ->
+                (inv.getArgument<Any>(0) as (Boolean) -> Unit).invoke(true)
+                null
+            }.`when`(controller).refreshDashboardMap(anyCallback())
+
+            var completed: Boolean? = null
+            activity.refreshClusterMap { completed = it }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            verify(firstWindow).dismiss()
+            assertEquals(2, windows.constructed().size)
+            verify(windows.constructed()[1]).show()
+            verify(controller).refreshDashboardMap(anyCallback())
+            assertEquals(true, completed)
+        }
+    }
+
+    private fun anyCallback(): (Boolean) -> Unit {
+        any<(Boolean) -> Unit>()
+        return {}
+    }
+
+    @Test fun removingClusterDisplayDismissesStalePresentationSoReappearingDisplayRebuildsIt() {
+        val id = display()
+        val liveDisplay = activity.getSystemService(DisplayManager::class.java).getDisplay(id)
+        mockConstruction(ClusterMapPresentation::class.java) { mock, _ ->
+            `when`(mock.display).thenReturn(liveDisplay)
+        }.use { windows ->
+            firstFrame()
+            assertEquals(1, windows.constructed().size)
+            val firstWindow = windows.constructed().single()
+
+            (get("clusterDisplayListener") as DisplayManager.DisplayListener).onDisplayRemoved(id)
+            verify(firstWindow).dismiss()
+            assertNull(get("clusterPresentation"))
+
+            displayAdded(id)
+            assertEquals(2, windows.constructed().size)
+            verify(windows.constructed()[1]).show()
+        }
+    }
+
     private fun firstFrame() {
         `when`(session.hasRenderedMainFrame).thenReturn(true)
         listener().onVideoFrameRendered(session)

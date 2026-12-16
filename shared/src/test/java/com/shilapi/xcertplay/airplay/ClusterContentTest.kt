@@ -204,4 +204,19 @@ class ClusterContentTest {
             assertNull(session.clusterContentRoute())
         } finally { session.close() }
     }
+
+    @Test fun refreshClusterUiCyclesStopShowAndKeyFrameWithoutLosingTheRoute() {
+        val session = session(CarPlayClusterDisplay.MAP_URL)
+        try {
+            setup(session)
+            val event = eventReady(session)
+            val beforeToken = session.clusterContentRoute()!!.third
+            assertTrue(session.refreshClusterUi(pauseMillis = 0L))
+            assertEquals(CarPlayClusterDisplay.MAP_URL, session.clusterUrl())
+            assertNotSame(beforeToken, session.clusterContentRoute()!!.third)
+            val sent = commands(event)
+            assertEquals(listOf("stopUI", "showUI", "forceKeyFrame"), sent.map { it["type"] })
+            assertEquals(CarPlayClusterDisplay.MAP_URL, (sent[1]["params"] as Map<*, *>)["url"])
+        } finally { session.close() }
+    }
 }

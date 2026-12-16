@@ -194,6 +194,34 @@ class AirPlaySession(
         }
     }
 
+    /**
+     * Cycles the iPhone's cluster UI (`stopUI` -> brief pause -> `showUI` + `forceKeyFrame`) on
+     * the existing stream 111 so a frozen navigation scene (e.g. Baidu Maps instrument cluster)
+     * redraws without disconnecting the CarPlay session.
+     */
+    fun refreshClusterUi(pauseMillis: Long = CLUSTER_REFRESH_PAUSE_MILLIS): Boolean {
+        synchronized(clusterCommandLock) {
+            if (closed.get() || clusterStream <= 0) return false
+            val content = synchronized(clusterContentLock) { clusterContent } ?: return false
+            val url = content.requested ?: config.cluster?.initialUrl ?: return false
+            val uuid = AirPlayInfoPlist.ALT_UUID
+            if (content.shown) {
+                val stopped = sendCommand(mapOf("type" to "stopUI", "params" to mapOf("uuid" to uuid)))
+                if (!stopped) return false
+                if (pauseMillis > 0L) {
+                    try {
+                        Thread.sleep(pauseMillis)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+                }
+                if (closed.get() || clusterStream != content.stream) return false
+            }
+            return showClusterUrl(content, url)
+        }
+    }
+
     private data class ClusterContent(val stream: Int, val requested: String?, val displayed: String?,
         val shown: Boolean = true, val token: Any = Any())
     private val clusterContentLock = Any()
@@ -991,6 +1019,7 @@ class AirPlaySession(
         const val ZOOM_DIRECTION_IN = 0
         const val ZOOM_DIRECTION_OUT = 1
         const val EVENT_READY_POLL_MILLIS = 25L
+        const val CLUSTER_REFRESH_PAUSE_MILLIS = 300L
         const val NANOS_PER_MILLISECOND = 1_000_000L
     }
 }

@@ -818,6 +818,41 @@ class CarPlayController(
         }
     }
 
+    /**
+     * Refreshes the dashboard map on the running session (`stopUI` -> `showUI` + `forceKeyFrame`)
+     * without tearing down CarPlay. Runs on the controller's command thread.
+     */
+    fun refreshDashboardMap(onComplete: (Boolean) -> Unit = {}) {
+        val session = activeSession
+        val stream = session?.clusterStream ?: 0
+        if (closed || session == null || stream <= 0) {
+            onComplete(false)
+            return
+        }
+        try {
+            touchExecutor.execute {
+                val sent = synchronized(clusterUiLock) {
+                    if (closed || activeSession !== session || session.clusterStream != stream) {
+                        return@synchronized false
+                    }
+                    val delivered = session.refreshClusterUi()
+                    val ok = delivered && !closed && activeSession === session && session.clusterStream == stream
+                    if (ok) {
+                        clusterUiStream = session to stream
+                        clusterUiShown = true
+                        clusterUiVisibility = (session to stream) to true
+                        dashboardMapEpoch.incrementAndGet()
+                    }
+                    debugLog("Cluster map: refresh requested sent=$ok")
+                    ok
+                }
+                onComplete(sent)
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            onComplete(false)
+        }
+    }
+
     /** A new phone inherits the last accepted selection; all command work stays off its listener. */
     private fun restoreDashboardContent(session: AirPlaySession) {
         try {

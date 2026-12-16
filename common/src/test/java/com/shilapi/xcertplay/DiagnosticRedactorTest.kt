@@ -184,4 +184,17 @@ class DiagnosticRedactorTest {
         assertNull(DiagnosticRedactor.redact("Manual hotspot SSID does not match the active local AP configuration: 'CarWifi-1234'"))
         assertNull(DiagnosticRedactor.redact("WirelessHotspotInfo(backend=Wi-Fi P2P, ssid='DIRECT-xy-Car', passphrase=<redacted>, security=WPA2, channel=6)"))
     }
+
+    @Test fun clusterPresentationAndDisplayLifecycleLinesSurviveExport() {
+        val lines = listOf(
+            "Cluster map: presentation shown display=3 panel=fission_magicsentry",
+            "Cluster map: presentation dismissed display=3",
+            "Cluster map: surface attached",
+            "Cluster map: surface detached",
+            "Cluster map: display removed id=3",
+            "Cluster map: display changed id=3 valid=false",
+            "Cluster map: manual refresh requested",
+        )
+        for (line in lines) assertEquals(line, DiagnosticRedactor.redact(line))
+    }
 }

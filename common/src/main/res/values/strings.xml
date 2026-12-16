@@ -209,6 +209,10 @@
     <string name="diplay">DiPlay</string>
     <string name="discard_changes_and_exit_settings">Discard changes and exit settings</string>
     <string name="disconnect">Disconnect</string>
+    <string name="refresh_cluster_map">Refresh cluster map</string>
+    <string name="refreshing_cluster_map">Refreshing cluster map…</string>
+    <string name="cluster_map_refreshed">Cluster map refreshed</string>
+    <string name="cluster_map_refresh_failed">Could not refresh cluster map</string>
     <string name="discovering_iphone">Discovering iPhone</string>
     <string name="display_and_performance">Display and performance</string>
     <string name="done">Done</string>
